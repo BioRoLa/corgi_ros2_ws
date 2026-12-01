@@ -2,8 +2,13 @@
 #include <mutex>
 #include <array>
 #include <cstdlib>
+#include <cmath>
+#include <algorithm>
 #include "rclcpp/rclcpp.hpp"
 #include <yaml-cpp/yaml.h>
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include "corgi_utils/module_directions.hpp"
+#include "corgi_utils/module_frame.hpp"
 
 #include "NodeHandler.h"
 #include "Config.pb.h"
@@ -74,56 +79,57 @@ core::Publisher<robot_msg::RobotCmdStamped>         *grpc_robot_cmd_pub;
 core::Publisher<steering_msg::SteeringCmdStamped>   *grpc_steer_cmd_pub;
 core::Publisher<config_msg::ConfigStamped>          *grpc_config_cmd_pub;
 
-struct LegAxisConfig {
-    double theta = 1.0;
-    double beta = 1.0;
-    double gamma = 1.0;
-    double motor_r = 1.0;
-    double motor_l = 1.0;
-    double motor_h = 1.0;
-};
+// The ROS <-> leg-module boundary (CONVENTIONS.md). Positions, velocities,
+// torques and gains are converted together through one ModuleFrame per leg.
+// Until 2026-11-13 only positions were converted (joint_dir) while torques and
+// velocities took a separate motor_dir (+1 everywhere) and gains passed
+// straight through, so on B/C (beta) and B/D (gamma) the angles and the torques
+// were in different frames -- the force-plate sessions' sign surprises (log
+// 344) and the vault's "Torque Frame Mismatch" note. legacy_torque_frame:=true
+// restores that behaviour for A/B comparison and rollback only.
+std::array<corgi::ModuleFrame, 4> module_frames;
+bool legacy_torque_frame = false;
 
-std::array<LegAxisConfig, 4> real_axis_config;
-
-std::string default_real_motor_config_path()
+// The one direction table (CONVENTIONS.md section 5), shared with the sim
+// driver: share/corgi_utils/config/module_directions.yaml, or
+// CORGI_MODULE_DIRECTIONS if set. The module_directions_path parameter
+// overrides both.
+std::string default_module_directions_path()
 {
-    const char* home = std::getenv("HOME");
-    if (home == nullptr) {
-        return "corgi_ros2_ws/src/corgi_ros_bridge/config/real_motor_config.yaml";
+    const char* env = std::getenv("CORGI_MODULE_DIRECTIONS");
+    if (env != nullptr && *env != '\0') {
+        return env;
     }
-    return std::string(home) + "/corgi_ws/corgi_ros2_ws/src/corgi_ros_bridge/config/real_motor_config.yaml";
+    return ament_index_cpp::get_package_share_directory("corgi_utils") + "/config/module_directions.yaml";
 }
 
-double yaml_direction_or(const YAML::Node& node, const std::string& key, double fallback)
+// Throws on anything it cannot use (corgi::load_module_directions): a bridge
+// running with the wrong directions drives mirrored legs the wrong way, so it
+// must not start (it used to fall back to all +1 with a warning).
+void load_module_frames(const std::string& path, const rclcpp::Logger& logger)
 {
-    if (!node || !node[key]) {
-        return fallback;
+    module_frames = corgi::load_module_directions(path);
+    for (size_t i = 0; i < module_frames.size(); ++i) {
+        const auto& d = module_frames[i].directions();
+        RCLCPP_INFO(logger, "leg %s: theta %+.0f beta %+.0f gamma %+.0f",
+                    corgi::module_leg_names()[i].c_str(), d.theta, d.beta, d.gamma);
     }
-    return node[key].as<double>();
+    RCLCPP_INFO(logger, "Loaded leg module directions: %s", path.c_str());
 }
 
-void load_real_axis_config(const std::string& path, const rclcpp::Logger& logger)
+// Gains must be finite and non-negative. There is deliberately no upper
+// bound here: the CAN field range applies AFTER fpga_driver divides each
+// gain by its motor's KT, which only the driver knows, so range saturation
+// (with its own warning) lives in fpga_driver.
+double sanitize_gain(double value, const char* name)
 {
-    static const std::array<std::string, 4> leg_names = {"A", "B", "C", "D"};
-
-    try {
-        YAML::Node root = YAML::LoadFile(path);
-        for (size_t i = 0; i < leg_names.size(); ++i) {
-            YAML::Node leg = root[leg_names[i]];
-            YAML::Node joint_dir = leg["joint_dir"];
-            YAML::Node motor_dir = leg["motor_dir"];
-
-            real_axis_config[i].theta = yaml_direction_or(joint_dir, "theta", 1.0);
-            real_axis_config[i].beta = yaml_direction_or(joint_dir, "beta", 1.0);
-            real_axis_config[i].gamma = yaml_direction_or(joint_dir, "gamma", 1.0);
-            real_axis_config[i].motor_r = yaml_direction_or(motor_dir, "R", 1.0);
-            real_axis_config[i].motor_l = yaml_direction_or(motor_dir, "L", 1.0);
-            real_axis_config[i].motor_h = yaml_direction_or(motor_dir, "H", 1.0);
-        }
-        RCLCPP_INFO(logger, "Loaded real motor axis config: %s", path.c_str());
-    } catch (const std::exception& e) {
-        RCLCPP_WARN(logger, "Failed to load real motor axis config '%s': %s. Using all 1.0 directions.", path.c_str(), e.what());
+    double clean = (std::isfinite(value) && value > 0.0) ? value : 0.0;
+    if (clean != value) {
+        static rclcpp::Clock steady_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("corgi_ros_bridge"), steady_clock, 1000,
+            "%s=%g is negative or not finite, sent as 0", name, value);
     }
+    return clean;
 }
 
 void ros_motor_cmd_cb(const corgi_msgs::msg::MotorCmdStamped cmd){
@@ -146,22 +152,33 @@ void ros_motor_cmd_cb(const corgi_msgs::msg::MotorCmdStamped cmd){
     };
 
     for (int i = 0; i < 4; i++) {
-        const auto& axis = real_axis_config[i];
-        grpc_motor_modules[i]->set_theta(std::min(std::max(ros_motor_modules[i].theta * axis.theta, 17/180.0*M_PI), 160/180.0*M_PI));
-        grpc_motor_modules[i]->set_beta(ros_motor_modules[i].beta * axis.beta);
-        grpc_motor_modules[i]->set_gamma(ros_motor_modules[i].gamma * axis.gamma);
-        grpc_motor_modules[i]->set_kp_r(ros_motor_modules[i].kp_r);
-        grpc_motor_modules[i]->set_kp_l(ros_motor_modules[i].kp_l);
-        grpc_motor_modules[i]->set_kp_h(ros_motor_modules[i].kp_h);
-        grpc_motor_modules[i]->set_ki_r(ros_motor_modules[i].ki_r);
-        grpc_motor_modules[i]->set_ki_l(ros_motor_modules[i].ki_l);
-        grpc_motor_modules[i]->set_ki_h(ros_motor_modules[i].ki_h);
-        grpc_motor_modules[i]->set_kd_r(ros_motor_modules[i].kd_r);
-        grpc_motor_modules[i]->set_kd_l(ros_motor_modules[i].kd_l);
-        grpc_motor_modules[i]->set_kd_h(ros_motor_modules[i].kd_h);
-        grpc_motor_modules[i]->set_torque_r(ros_motor_modules[i].torque_r * axis.motor_r);
-        grpc_motor_modules[i]->set_torque_l(ros_motor_modules[i].torque_l * axis.motor_l);
-        grpc_motor_modules[i]->set_torque_h(ros_motor_modules[i].torque_h * axis.motor_h);
+        const corgi::ModuleFrame& f = module_frames[i];
+        const auto& m = ros_motor_modules[i];
+        grpc_motor_modules[i]->set_theta(std::min(std::max(f.theta(m.theta), 17/180.0*M_PI), 160/180.0*M_PI));
+        grpc_motor_modules[i]->set_beta(f.beta(m.beta));
+        grpc_motor_modules[i]->set_gamma(f.gamma(m.gamma));
+
+        // r/l gains swap and torques swap-and-negate on a mirrored-beta leg;
+        // the ABAD torque follows gamma (CONVENTIONS.md section 5)
+        const double kp_r = sanitize_gain(m.kp_r, "kp_r"), kp_l = sanitize_gain(m.kp_l, "kp_l");
+        const double ki_r = sanitize_gain(m.ki_r, "ki_r"), ki_l = sanitize_gain(m.ki_l, "ki_l");
+        const double kd_r = sanitize_gain(m.kd_r, "kd_r"), kd_l = sanitize_gain(m.kd_l, "kd_l");
+        const auto kp = legacy_torque_frame ? std::make_pair(kp_r, kp_l) : f.gain_rl(kp_r, kp_l);
+        const auto ki = legacy_torque_frame ? std::make_pair(ki_r, ki_l) : f.gain_rl(ki_r, ki_l);
+        const auto kd = legacy_torque_frame ? std::make_pair(kd_r, kd_l) : f.gain_rl(kd_r, kd_l);
+        const auto tq = legacy_torque_frame ? std::make_pair(m.torque_r, m.torque_l) : f.torque_rl(m.torque_r, m.torque_l);
+        grpc_motor_modules[i]->set_kp_r(kp.first);
+        grpc_motor_modules[i]->set_kp_l(kp.second);
+        grpc_motor_modules[i]->set_kp_h(sanitize_gain(m.kp_h, "kp_h"));
+        grpc_motor_modules[i]->set_ki_r(ki.first);
+        grpc_motor_modules[i]->set_ki_l(ki.second);
+        grpc_motor_modules[i]->set_ki_h(sanitize_gain(m.ki_h, "ki_h"));
+        grpc_motor_modules[i]->set_kd_r(kd.first);
+        grpc_motor_modules[i]->set_kd_l(kd.second);
+        grpc_motor_modules[i]->set_kd_h(sanitize_gain(m.kd_h, "kd_h"));
+        grpc_motor_modules[i]->set_torque_r(tq.first);
+        grpc_motor_modules[i]->set_torque_l(tq.second);
+        grpc_motor_modules[i]->set_torque_h(legacy_torque_frame ? m.torque_h : f.torque_h(m.torque_h));
     }
 
     grpc_motor_cmd.mutable_header()->set_seq(ros_motor_cmd.header.seq);
@@ -243,16 +260,22 @@ void grpc_motor_state_cb(const motor_msg::MotorStateStamped state) {
     };
 
     for (int i = 0; i < 4; i++) {
-        const auto& axis = real_axis_config[i];
-        ros_motor_modules[i]->theta = grpc_motor_modules[i]->theta() * axis.theta;
-        ros_motor_modules[i]->beta = grpc_motor_modules[i]->beta() * axis.beta;
-        ros_motor_modules[i]->gamma = grpc_motor_modules[i]->gamma() * axis.gamma;
-        ros_motor_modules[i]->velocity_r = grpc_motor_modules[i]->velocity_r() * axis.motor_r;
-        ros_motor_modules[i]->velocity_l = grpc_motor_modules[i]->velocity_l() * axis.motor_l;
-        ros_motor_modules[i]->velocity_h = grpc_motor_modules[i]->velocity_h() * axis.motor_h;
-        ros_motor_modules[i]->torque_r = grpc_motor_modules[i]->torque_r() * axis.motor_r;
-        ros_motor_modules[i]->torque_l = grpc_motor_modules[i]->torque_l() * axis.motor_l;
-        ros_motor_modules[i]->torque_h = grpc_motor_modules[i]->torque_h() * axis.motor_h;
+        const corgi::ModuleFrame& f = module_frames[i];
+        const motor_msg::MotorState& g = *grpc_motor_modules[i];
+        ros_motor_modules[i]->theta = f.theta(g.theta());
+        ros_motor_modules[i]->beta = f.beta(g.beta());
+        ros_motor_modules[i]->gamma = f.gamma(g.gamma());
+        // the maps are self-inverse, so module -> ROS is the same call
+        const auto v = legacy_torque_frame ? std::make_pair(g.velocity_r(), g.velocity_l())
+                                           : f.velocity_rl(g.velocity_r(), g.velocity_l());
+        const auto tq = legacy_torque_frame ? std::make_pair(g.torque_r(), g.torque_l())
+                                            : f.torque_rl(g.torque_r(), g.torque_l());
+        ros_motor_modules[i]->velocity_r = v.first;
+        ros_motor_modules[i]->velocity_l = v.second;
+        ros_motor_modules[i]->velocity_h = legacy_torque_frame ? g.velocity_h() : f.velocity_h(g.velocity_h());
+        ros_motor_modules[i]->torque_r = tq.first;
+        ros_motor_modules[i]->torque_l = tq.second;
+        ros_motor_modules[i]->torque_h = legacy_torque_frame ? g.torque_h() : f.torque_h(g.torque_h());
     }
 
     ros_motor_state.motor_mode = static_cast<int32_t>(grpc_motor_state.motor_mode());
@@ -391,8 +414,24 @@ int main(int argc, char **argv) {
     rclcpp::init(argc, argv);
     auto node = rclcpp::Node::make_shared("corgi_ros_bridge");
     RCLCPP_INFO(node->get_logger(), "Corgi ROS Bridge Starts");
-    node->declare_parameter<std::string>("real_motor_config_path", default_real_motor_config_path());
-    load_real_axis_config(node->get_parameter("real_motor_config_path").as_string(), node->get_logger());
+    try {
+        const auto path = node->declare_parameter<std::string>("module_directions_path", "");
+        load_module_frames(path.empty() ? default_module_directions_path() : path, node->get_logger());
+    } catch (const std::exception& e) {
+        RCLCPP_FATAL(node->get_logger(), "Leg module directions unusable: %s. Not starting.", e.what());
+        rclcpp::shutdown();
+        return 1;
+    }
+    legacy_torque_frame = node->declare_parameter<bool>("legacy_torque_frame", false);
+    if (legacy_torque_frame) {
+        RCLCPP_WARN(node->get_logger(),
+            "LEGACY TORQUE FRAME: positions converted, torques/velocities/gains NOT -- "
+            "B/C (beta) and B/D (gamma) torques are in the module frame. A/B and rollback only "
+            "(CONVENTIONS.md).");
+    } else {
+        RCLCPP_INFO(node->get_logger(),
+            "MODULE FRAME: positions, velocities, torques and gains all converted per leg (CONVENTIONS.md).");
+    }
 
     bool debug_mode = false;
     if (argc >= 2 && argv[1] != nullptr) {

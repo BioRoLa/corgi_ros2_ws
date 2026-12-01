@@ -3,6 +3,9 @@ devel
 logs
 .*
 *.csv
+# Stride templates are versioned config, not recorded data: gslip_pronk_node
+# loads one at startup and refuses to run without it.
+!src/corgi_force_control/config/*.csv
 input_csv/*
 !input_csv/README.md
 !input_csv/demo_transform_sim.csv
@@ -10,6 +13,8 @@ input_csv/*
 !input_csv/demo_walk_sim.csv
 !input_csv/demo_walk_real.
 /*.md
+# the frame and sign convention every node follows (README links it)
+!/CONVENTIONS.md
 output_data/*
 !output_data/README.md
 
@@ -22,5 +27,10 @@ output_data/*
 **/build
 **/log
 **/COLCON_IGNORE
+# .gitattributes must survive the blanket `.*` rule above.
+!.gitattributes
+
+# Byte-compiled analysers -- created by importing scripts/diag/*.py
+__pycache__/
 
 **/__pycache__

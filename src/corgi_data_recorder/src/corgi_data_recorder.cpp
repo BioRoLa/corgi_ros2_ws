@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <vector>
 #include <sys/stat.h>
@@ -21,6 +22,7 @@
 #include "corgi_msgs/msg/force_state_stamped.hpp"
 #include "corgi_msgs/msg/sim_leg_contact_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
+#include "geometry_msgs/msg/wrench_stamped.hpp"
 #include "std_msgs/msg/float32_multi_array.hpp"
 #include <tf2_ros/transform_listener.h>
 #include <tf2_ros/buffer.h>
@@ -40,6 +42,10 @@ corgi_msgs::msg::ImpedanceCmdStamped imp_cmd;
 corgi_msgs::msg::ForceStateStamped force_state;
 corgi_msgs::msg::SimLegContactStamped sim_leg_contact_state;
 geometry_msgs::msg::TransformStamped tf_data;
+geometry_msgs::msg::WrenchStamped force_plate_1;
+geometry_msgs::msg::WrenchStamped force_plate_2;
+geometry_msgs::msg::WrenchStamped force_plate_3;
+geometry_msgs::msg::WrenchStamped force_plate_4;
 bool tf_data_valid = false;
 
 std::ofstream output_file;
@@ -121,19 +127,31 @@ void trigger_cb(const corgi_msgs::msg::TriggerStamped msg){
 
                         << "imp_seq" << "," << "imp_sec" << "," << "imp_nsec" << ","
                         << "imp_cmd_theta_a" << "," << "imp_cmd_beta_a" << ","
-                        << "imp_cmd_Fx_a"    << "," << "imp_cmd_Fy_a"   << ","
+                        << "imp_cmd_Fx_a"    << "," << "imp_cmd_Fy_a"   << "," << "imp_cmd_Fz_a"   << ","
+                        << "imp_cmd_kx_a"    << "," << "imp_cmd_ky_a"   << "," << "imp_cmd_kz_a"   << ","
+                        << "imp_cmd_bx_a"    << "," << "imp_cmd_by_a"   << "," << "imp_cmd_bz_a"   << ","
+                        << "imp_cmd_dbeta_ref_a" << ","
                         << "imp_cmd_theta_b" << "," << "imp_cmd_beta_b" << ","
-                        << "imp_cmd_Fx_b"    << "," << "imp_cmd_Fy_b"   << ","
+                        << "imp_cmd_Fx_b"    << "," << "imp_cmd_Fy_b"   << "," << "imp_cmd_Fz_b"   << ","
+                        << "imp_cmd_kx_b"    << "," << "imp_cmd_ky_b"   << "," << "imp_cmd_kz_b"   << ","
+                        << "imp_cmd_bx_b"    << "," << "imp_cmd_by_b"   << "," << "imp_cmd_bz_b"   << ","
+                        << "imp_cmd_dbeta_ref_b" << ","
                         << "imp_cmd_theta_c" << "," << "imp_cmd_beta_c" << ","
-                        << "imp_cmd_Fx_c"    << "," << "imp_cmd_Fy_c"   << ","
+                        << "imp_cmd_Fx_c"    << "," << "imp_cmd_Fy_c"   << "," << "imp_cmd_Fz_c"   << ","
+                        << "imp_cmd_kx_c"    << "," << "imp_cmd_ky_c"   << "," << "imp_cmd_kz_c"   << ","
+                        << "imp_cmd_bx_c"    << "," << "imp_cmd_by_c"   << "," << "imp_cmd_bz_c"   << ","
+                        << "imp_cmd_dbeta_ref_c" << ","
                         << "imp_cmd_theta_d" << "," << "imp_cmd_beta_d" << ","
-                        << "imp_cmd_Fx_d"    << "," << "imp_cmd_Fy_d"   << ","
+                        << "imp_cmd_Fx_d"    << "," << "imp_cmd_Fy_d"   << "," << "imp_cmd_Fz_d"   << ","
+                        << "imp_cmd_kx_d"    << "," << "imp_cmd_ky_d"   << "," << "imp_cmd_kz_d"   << ","
+                        << "imp_cmd_bx_d"    << "," << "imp_cmd_by_d"   << "," << "imp_cmd_bz_d"   << ","
+                        << "imp_cmd_dbeta_ref_d" << ","
 
-                        << "force_seq" << "," << "force_sec" << "," << "force_nsec" << ","
-                        << "force_Fx_a" << "," << "force_Fy_a" << ","
-                        << "force_Fx_b" << "," << "force_Fy_b" << ","
-                        << "force_Fx_c" << "," << "force_Fy_c" << ","
-                        << "force_Fx_d" << "," << "force_Fy_d" << ","
+                        << "force_state_seq" << "," << "force_state_sec" << "," << "force_state_nsec" << ","
+                        << "force_state_module_a_fx" << "," << "force_state_module_a_fy" << "," << "force_state_module_a_fz" << ","
+                        << "force_state_module_b_fx" << "," << "force_state_module_b_fy" << "," << "force_state_module_b_fz" << ","
+                        << "force_state_module_c_fx" << "," << "force_state_module_c_fy" << "," << "force_state_module_c_fz" << ","
+                        << "force_state_module_d_fx" << "," << "force_state_module_d_fy" << "," << "force_state_module_d_fz" << ","
 
                         << "sim_sec" << "," << "sim_nsec" << ","
                         << "sim_pos_x" << "," << "sim_pos_y" << "," << "sim_pos_z" << ","
@@ -160,6 +178,15 @@ void trigger_cb(const corgi_msgs::msg::TriggerStamped msg){
                         << "pb2_v_5" << "," << "pb2_i_5" << ","
                         << "pb2_v_6" << "," << "pb2_i_6" << ","
                         << "pb2_v_7" << "," << "pb2_i_7" << ","
+
+                        << "sim_force_plate_1_sec" << "," << "sim_force_plate_1_nsec" << ","
+                        << "sim_force_plate_1_fx" << "," << "sim_force_plate_1_fy" << "," << "sim_force_plate_1_fz" << ","
+                        << "sim_force_plate_2_sec" << "," << "sim_force_plate_2_nsec" << ","
+                        << "sim_force_plate_2_fx" << "," << "sim_force_plate_2_fy" << "," << "sim_force_plate_2_fz" << ","
+                        << "sim_force_plate_3_sec" << "," << "sim_force_plate_3_nsec" << ","
+                        << "sim_force_plate_3_fx" << "," << "sim_force_plate_3_fy" << "," << "sim_force_plate_3_fz" << ","
+                        << "sim_force_plate_4_sec" << "," << "sim_force_plate_4_nsec" << ","
+                        << "sim_force_plate_4_fx" << "," << "sim_force_plate_4_fy" << "," << "sim_force_plate_4_fz" << ","
 
                         << "dst_lf" << "," << "dst_rf" << "," << "dst_rr" << "," << "dst_lr" << ","
                         << "camera_dist" << "," << "camera_yaw" 
@@ -237,6 +264,22 @@ void range_4_cb(const sensor_msgs::msg::Range::SharedPtr msg){
     range_4 = *msg;
 }
 
+void force_plate_1_cb(const geometry_msgs::msg::WrenchStamped::SharedPtr msg){
+    force_plate_1 = *msg;
+}
+
+void force_plate_2_cb(const geometry_msgs::msg::WrenchStamped::SharedPtr msg){
+    force_plate_2 = *msg;
+}
+
+void force_plate_3_cb(const geometry_msgs::msg::WrenchStamped::SharedPtr msg){
+    force_plate_3 = *msg;
+}
+
+void force_plate_4_cb(const geometry_msgs::msg::WrenchStamped::SharedPtr msg){
+    force_plate_4 = *msg;
+}
+
 // write data to CSV file
 void write_data(rclcpp::Node::SharedPtr node) {
     if (!output_file.is_open()){
@@ -245,7 +288,14 @@ void write_data(rclcpp::Node::SharedPtr node) {
         return;
     }
 
-    output_file << node->now().nanoseconds() / 1e9 << ","
+    // The epoch is ~1.79e9; at the default 6 significant digits it
+    // printed as 1.78817e+09 on EVERY row -- the time column was
+    // dead (found 2026-08-31 on the first hardware captures).
+    // Microsecond resolution here, default formatting restored
+    // immediately so the data columns are unchanged.
+    output_file << std::fixed << std::setprecision(6)
+                << node->now().nanoseconds() / 1e9
+                << std::defaultfloat << ","
                 << motor_cmd.header.seq << "," << motor_cmd.header.stamp.sec << "," << motor_cmd.header.stamp.nanosec << ","
                 << motor_cmd.module_a.theta << "," << motor_cmd.module_a.beta << "," << motor_cmd.module_a.gamma << ","
                 << motor_cmd.module_a.torque_r << "," << motor_cmd.module_a.torque_l << "," << motor_cmd.module_a.torque_h << ","
@@ -277,19 +327,31 @@ void write_data(rclcpp::Node::SharedPtr node) {
 
                 << imp_cmd.header.seq << "," << imp_cmd.header.stamp.sec << "," << imp_cmd.header.stamp.nanosec << ","
                 << imp_cmd.module_a.theta << "," << imp_cmd.module_a.beta << ","
-                << imp_cmd.module_a.fx    << "," << imp_cmd.module_a.fy << ","
+                << imp_cmd.module_a.fx    << "," << imp_cmd.module_a.fy << "," << imp_cmd.module_a.fz << ","
+                << imp_cmd.module_a.kx    << "," << imp_cmd.module_a.ky << "," << imp_cmd.module_a.kz << ","
+                << imp_cmd.module_a.bx    << "," << imp_cmd.module_a.by << "," << imp_cmd.module_a.bz << ","
+                << imp_cmd.module_a.dbeta_ref << ","
                 << imp_cmd.module_b.theta << "," << imp_cmd.module_b.beta << ","
-                << imp_cmd.module_b.fx    << "," << imp_cmd.module_b.fy << ","
+                << imp_cmd.module_b.fx    << "," << imp_cmd.module_b.fy << "," << imp_cmd.module_b.fz << ","
+                << imp_cmd.module_b.kx    << "," << imp_cmd.module_b.ky << "," << imp_cmd.module_b.kz << ","
+                << imp_cmd.module_b.bx    << "," << imp_cmd.module_b.by << "," << imp_cmd.module_b.bz << ","
+                << imp_cmd.module_b.dbeta_ref << ","
                 << imp_cmd.module_c.theta << "," << imp_cmd.module_c.beta << ","
-                << imp_cmd.module_c.fx    << "," << imp_cmd.module_c.fy << ","
+                << imp_cmd.module_c.fx    << "," << imp_cmd.module_c.fy << "," << imp_cmd.module_c.fz << ","
+                << imp_cmd.module_c.kx    << "," << imp_cmd.module_c.ky << "," << imp_cmd.module_c.kz << ","
+                << imp_cmd.module_c.bx    << "," << imp_cmd.module_c.by << "," << imp_cmd.module_c.bz << ","
+                << imp_cmd.module_c.dbeta_ref << ","
                 << imp_cmd.module_d.theta << "," << imp_cmd.module_d.beta << ","
-                << imp_cmd.module_d.fx    << "," << imp_cmd.module_d.fy << ","
+                << imp_cmd.module_d.fx    << "," << imp_cmd.module_d.fy << "," << imp_cmd.module_d.fz << ","
+                << imp_cmd.module_d.kx    << "," << imp_cmd.module_d.ky << "," << imp_cmd.module_d.kz << ","
+                << imp_cmd.module_d.bx    << "," << imp_cmd.module_d.by << "," << imp_cmd.module_d.bz << ","
+                << imp_cmd.module_d.dbeta_ref << ","
 
                 << force_state.header.seq << "," << force_state.header.stamp.sec << "," << force_state.header.stamp.nanosec << ","
-                << force_state.module_a.fx    << "," << force_state.module_a.fy << ","
-                << force_state.module_b.fx    << "," << force_state.module_b.fy << ","
-                << force_state.module_c.fx    << "," << force_state.module_c.fy << ","
-                << force_state.module_d.fx    << "," << force_state.module_d.fy << ","
+                << force_state.module_a.fx    << "," << force_state.module_a.fy << "," << force_state.module_a.fz << ","
+                << force_state.module_b.fx    << "," << force_state.module_b.fy << "," << force_state.module_b.fz << ","
+                << force_state.module_c.fx    << "," << force_state.module_c.fy << "," << force_state.module_c.fz << ","
+                << force_state.module_d.fx    << "," << force_state.module_d.fy << "," << force_state.module_d.fz << ","
 
                 << tf_data.header.stamp.sec << "," << tf_data.header.stamp.nanosec << ","
                 << tf_data.transform.translation.x << "," << tf_data.transform.translation.y << "," << tf_data.transform.translation.z << ","
@@ -319,6 +381,15 @@ void write_data(rclcpp::Node::SharedPtr node) {
                 << power_state.pb2_v_5 << "," << power_state.pb2_i_5 << ","
                 << power_state.pb2_v_6 << "," << power_state.pb2_i_6 << ","
                 << power_state.pb2_v_7 << "," << power_state.pb2_i_7 << ","
+
+                << force_plate_1.header.stamp.sec << "," << force_plate_1.header.stamp.nanosec << ","
+                << force_plate_1.wrench.force.x << "," << force_plate_1.wrench.force.y << "," << force_plate_1.wrench.force.z << ","
+                << force_plate_2.header.stamp.sec << "," << force_plate_2.header.stamp.nanosec << ","
+                << force_plate_2.wrench.force.x << "," << force_plate_2.wrench.force.y << "," << force_plate_2.wrench.force.z << ","
+                << force_plate_3.header.stamp.sec << "," << force_plate_3.header.stamp.nanosec << ","
+                << force_plate_3.wrench.force.x << "," << force_plate_3.wrench.force.y << "," << force_plate_3.wrench.force.z << ","
+                << force_plate_4.header.stamp.sec << "," << force_plate_4.header.stamp.nanosec << ","
+                << force_plate_4.wrench.force.x << "," << force_plate_4.wrench.force.y << "," << force_plate_4.wrench.force.z << ","
 
                 << range_1.range << "," << range_2.range << "," << range_3.range << "," << range_4.range ;
 
@@ -369,7 +440,14 @@ int main(int argc, char **argv) {
     auto power_cmd_sub = node->create_subscription<corgi_msgs::msg::PowerCmdStamped>("power/command", 100, power_cmd_cb);
     auto power_state_sub = node->create_subscription<corgi_msgs::msg::PowerStateStamped>("power/state", 100, power_state_cb);
     auto imu_sub = node->create_subscription<corgi_msgs::msg::ImuStamped>("imu", 100, imu_cb);
-    auto imp_cmd_sub = node->create_subscription<corgi_msgs::msg::ImpedanceCmdStamped>("impedance/command", 100, imp_cmd_cb);
+    // BEST_EFFORT, KEEP_LAST(1) -- same reasoning as force_control. A
+    // RELIABLE reader with a 100-deep queue on a 1 kHz stream asks for
+    // retransmissions of samples that are already worthless, and this
+    // recorder was one of the subscribers measured at ~45 Hz on
+    // 2026-09-01 while the producer ran at 1 kHz.
+    rclcpp::QoS imp_qos(rclcpp::KeepLast(1));
+    imp_qos.best_effort();
+    auto imp_cmd_sub = node->create_subscription<corgi_msgs::msg::ImpedanceCmdStamped>("impedance/command", imp_qos, imp_cmd_cb);
     auto force_state_sub = node->create_subscription<corgi_msgs::msg::ForceStateStamped>("force/state", 100, force_state_cb);
     auto sim_leg_contact_state_sub = node->create_subscription<corgi_msgs::msg::SimLegContactStamped>("sim/leg_contact", 100, sim_leg_contact_state_cb);
     // TF listener for odom -> base_link transform
@@ -381,6 +459,10 @@ int main(int argc, char **argv) {
     auto range_sub_2 = node->create_subscription<sensor_msgs::msg::Range>("range_2", 100, range_2_cb);
     auto range_sub_3 = node->create_subscription<sensor_msgs::msg::Range>("range_3", 100, range_3_cb);
     auto range_sub_4 = node->create_subscription<sensor_msgs::msg::Range>("range_4", 100, range_4_cb);
+    auto force_plate_sub_1 = node->create_subscription<geometry_msgs::msg::WrenchStamped>("sensor/force_plate_1", 100, force_plate_1_cb);
+    auto force_plate_sub_2 = node->create_subscription<geometry_msgs::msg::WrenchStamped>("sensor/force_plate_2", 100, force_plate_2_cb);
+    auto force_plate_sub_3 = node->create_subscription<geometry_msgs::msg::WrenchStamped>("sensor/force_plate_3", 100, force_plate_3_cb);
+    auto force_plate_sub_4 = node->create_subscription<geometry_msgs::msg::WrenchStamped>("sensor/force_plate_4", 100, force_plate_4_cb);
 
     // rclcpp::Rate rate(1000);
     rclcpp::Duration period(0, 1000000); // 1ms
