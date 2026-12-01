@@ -155,8 +155,13 @@ class CV7_AHRS {
             if(commands_3dm::writeMessageFormat(*device, data_sensor::DESCRIPTOR_SET, sensor_descriptors.size(), sensor_descriptors.data()) != CmdResult::ACK_OK)
                 throw std::runtime_error("ERROR: Could not set sensor message format!");
 
-            float sensor_to_vehicle_transformation_euler[3] = {M_PI, 0, 0};
-            if(commands_3dm::writeSensor2VehicleTransformEuler(*device, sensor_to_vehicle_transformation_euler[0], sensor_to_vehicle_transformation_euler[1], sensor_to_vehicle_transformation_euler[2]) != CmdResult::ACK_OK)
+            // Identity sensor-to-vehicle transform: every output below is in the
+            // printed sensor frame (FRD), and the quaternion is sensor -> NED.
+            // The mount and the ROS frame are applied by the node (mount.hpp).
+            // Written every start so a transform saved in the device cannot
+            // leak in. Until 2026-12-01 this wrote roll = pi, which MicroStrain
+            // applies to some outputs and not others, and the host undid it.
+            if(commands_3dm::writeSensor2VehicleTransformEuler(*device, 0.0f, 0.0f, 0.0f) != CmdResult::ACK_OK)
                 throw std::runtime_error("ERROR: Could not set sensor-to-vehicle transformation!");
             
             uint16_t filter_base_rate;
@@ -189,8 +194,6 @@ class CV7_AHRS {
             device->registerExtractor(sensor_data_handlers[3], &g);
 
             // bool filter_state_ahrs = false;
-            Eigen::Matrix3f rot;
-            rot << 1, 0, 0, 0, -1, 0, 0, 0, -1;
             
             while(running) {
                 device->update();
@@ -200,8 +203,11 @@ class CV7_AHRS {
                 // }
                 std::lock_guard<std::mutex> lock(_imu_mutex);
                 attitude = Eigen::Quaternionf(raw_attitude.q[0], raw_attitude.q[1], raw_attitude.q[2], raw_attitude.q[3]);
-                acceleration = rot * (Eigen::Vector3f(raw_accel.accel) - attitude.toRotationMatrix().transpose() * Eigen::Vector3f(g.gravity));
-                twist = rot * (Eigen::Vector3f(raw_gyro.gyro)) - twist_bias;
+                // Sensor frame. Comp accel is the specific force (-g at rest)
+                // and the gravity vector is +g in the same frame, so their sum
+                // is the gravity-free acceleration.
+                acceleration = Eigen::Vector3f(raw_accel.accel) + Eigen::Vector3f(g.gravity);
+                twist = Eigen::Vector3f(raw_gyro.gyro) - twist_bias;
             }
         }
 

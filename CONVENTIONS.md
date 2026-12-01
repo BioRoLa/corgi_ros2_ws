@@ -138,7 +138,17 @@ quaternion with pitch and yaw mirrored against its own gyro (vault Open Issues
 agreeing in sign (nose down is +pitch and +wy), `force_estimation`'s
 `pitch *= −1, yaw *= −1` is gone, and `force_control` (which never
 compensated) is right on the robot for the first time.
-`legacy_orientation:=true` on the IMU node restores the old quaternion.
+
+On 2026-12-01 the node moved to MicroStrain's standard installation: the CV7
+mounted with its printed +x arrow (connector) forward and label up, the
+device's sensor-to-vehicle transform written as identity at start-up, and one
+documented conversion on the host (`corgi_imu/mount.hpp`: the mount, then FRD →
+FLU / NED → z-up). A non-standard mount is the node parameter
+`mount_rpy_deg: [roll, pitch, yaw]`, the sensor's angles relative to the body
+FRD frame. The parameter and the physical mount must change together, and
+`check_imu_frames.py` cannot catch a wrong one (quaternion and rate stay
+consistent with each other) -- only the push test does: nose down → +pitch and
++wy, left side down → −roll, turning left → +yaw.
 **Gait gains tuned on the mirror must flip**: `k_pitch` on the robot takes the
 sim's sign again (−0.30, not +0.30), `d_pitch` the same sign as `k_pitch`, and
 any hardware `k_yaw` / heading gain reverses.
