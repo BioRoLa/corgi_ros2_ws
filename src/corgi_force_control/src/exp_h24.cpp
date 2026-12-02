@@ -62,6 +62,8 @@ ImpedanceCmdPublisherNode::ImpedanceCmdPublisherNode()
     RCLCPP_INFO(this->get_logger(), "Impedance Command Publisher Starts");
 
     this->get_parameter_or("use_sim_time", sim_, false);
+    // The Webots robot weighs 23.05 kg (plates read 226 N); hardware is 29.6 kg.
+    mg_ = (sim_ ? 23.05 : 29.6) * 9.81;
     kinematics_ = std::make_unique<KinematicsHelper>(sim_);
 
     if (sim_) {
