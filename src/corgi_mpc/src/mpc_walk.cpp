@@ -83,9 +83,8 @@ int main(int argc, char **argv) {
     // Fall detection: past this roll or pitch the walk stops for good (no
     // gait, no MPC forces, zero foot force) and the legs go limp.
     const double max_tilt = node->declare_parameter<double>("fall.max_tilt", 45.0) * M_PI / 180.0;
-    // Scales the swing impedance that holds the legs after a fall. 0 (limp)
-    // by default: in Webots, holding a fallen robot's legs with the swing
-    // impedance threw it metres across the floor; limp, it lies still.
+    // Scales the swing impedance that holds the legs after a fall. With the
+    // default 0, force_control holds them with its plain joint PD.
     const double fall_hold_scale = node->declare_parameter<double>("fall.hold_scale", 0.0);
     // Impedance about the gait trajectory, world x / y / z
     Gains stance, swing;

@@ -119,9 +119,8 @@ are not done yet. The reference publishes on `mpc/body_reference`
 
 **Falls.** Past `fall.max_tilt` the walk stops for good: no gait, no MPC
 forces, zero foot force, legs at their measured pose with the swing gains
-times `fall.hold_scale`. The default is limp: in Webots, holding a fallen
-robot's legs with the swing impedance threw it metres across the floor,
-while limp it lay still.
+times `fall.hold_scale`. With the default 0, force_control holds the legs
+with its plain joint PD (kp 50, kd 1).
 
 ## Simulation results
 
