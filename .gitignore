@@ -13,6 +13,7 @@ input_csv/*
 output_data/*
 !output_data/README.md
 bag/*
+__pycache__/
 
 /log
 /install
