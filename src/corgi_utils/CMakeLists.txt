@@ -56,6 +56,11 @@ install(DIRECTORY include/
   DESTINATION include
 )
 
+# The per-leg direction table both hardware boundaries read (CONVENTIONS.md)
+install(DIRECTORY config
+  DESTINATION share/${PROJECT_NAME}
+)
+
 # Export for downstream packages
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_dependencies(
