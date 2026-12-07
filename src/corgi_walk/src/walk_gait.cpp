@@ -164,6 +164,8 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
     for (int i = 0; i < 4; i++)
     {
         next_hip[i][0] += dS + sign_diff[i] * diff_dS;
+        // Each hip rides stand_height above the (smoothed) terrain under it.
+        next_hip[i][1] = stand_height + hip_ground(next_hip[i][0]);
         duty[i] += incre_duty;
     } // end for
     for (int i = 0; i < 4; i++)
@@ -205,10 +207,19 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             double hip_velocity = (dS + sign_diff[i] * diff_dS) * rate;
             double swing_duration = swing_time * step_length / std::max(std::abs(velocity), 1e-3);
             double stance_travel = (1 - swing_time) * (step_length + std::abs(diff_step_length));
-            double touchdown_x = foothold[i][0] - (next_hip[i][0] + swing_hip_move_d); // contact point ahead of the hip at touchdown
-            sp[i].plan(leg_model, {theta[i], beta[i]}, prev_eta[i], touchdown_x, stand_height, hip_velocity,
+            // Terrain: keep the touchdown off riser edges, put the foothold on
+            // the ground under it, and lift the apex by any step up.
+            const double lift_off_ground = foothold[i][1];
+            const double stance_roll = 2.0 * leg_model.foot_radius * stance_beta(stance_travel);
+            foothold[i][0] = edge_safe_foothold(foothold[i][0], stance_roll);
+            foothold[i][1] = ground(foothold[i][0]);
+            const double hip_td_x = next_hip[i][0] + swing_hip_move_d;
+            const double hip_above_td = stand_height + hip_ground(hip_td_x) - foothold[i][1];
+            const double swing_height = step_height + std::max(0.0, foothold[i][1] - lift_off_ground);
+            double touchdown_x = foothold[i][0] - hip_td_x; // contact point ahead of the hip at touchdown
+            sp[i].plan(leg_model, {theta[i], beta[i]}, prev_eta[i], touchdown_x, hip_above_td, hip_velocity,
                        legwheel_swing::swing_velocity_scale(stance_beta(stance_travel)),
-                       step_height, swing_duration, 1.0 / rate, direction);
+                       swing_height, swing_duration, 1.0 / rate, direction);
         }
         else if ((direction == 1) && (duty[i] > 1.0))
         { // entering stance phase when velocirty > 0
@@ -285,7 +296,7 @@ void WalkGait::set_stand_height(double new_value)
     stand_height = new_value;
     for (int i = 0; i < 4; i++)
     {
-        next_hip[i][1] = stand_height;
+        next_hip[i][1] = stand_height + hip_ground(next_hip[i][0]);
     } // end for
 } // end set_stand_height
 
@@ -391,3 +402,50 @@ bool WalkGait::if_touchdown()
 {
     return this->touchdown;
 } // end if_touchdown
+void WalkGait::set_terrain(HeightFn ground_, HeightFn hip_ground_, std::vector<Riser> risers_, double edge_margin_)
+{
+    ground_fn = std::move(ground_);
+    hip_ground_fn = std::move(hip_ground_);
+    risers = std::move(risers_);
+    edge_margin = edge_margin_;
+} // end set_terrain
+
+void WalkGait::set_world_offset(double offset)
+{
+    world_offset = offset;
+} // end set_world_offset
+
+double WalkGait::body_x() const
+{
+    double x = 0.0;
+    for (const auto &h : next_hip) x += h[0] / 4.0;
+    return x;
+} // end body_x
+
+std::array<std::array<double, 2>, 4> WalkGait::get_footholds() const
+{
+    std::array<std::array<double, 2>, 4> out;
+    for (int i = 0; i < 4; i++) out[i] = {foothold[i][0] + world_offset, foothold[i][1]};
+    return out;
+} // end get_footholds
+
+double WalkGait::edge_safe_foothold(double x, double stance_roll) const
+{
+    const double R = leg_model.foot_radius;
+    for (const auto &riser : risers)
+    {
+        const double xr = riser.x - world_offset; // riser in the gait frame
+        // How far ahead of its contact point the wheel reaches at the riser's
+        // height: a contact closer than that (plus the stance roll) runs the
+        // wheel into the riser face.
+        const double h = std::min(std::abs(riser.height), R);
+        const double reach = std::sqrt(std::max(0.0, R * R - (R - h) * (R - h)));
+        const double lo = xr - reach - stance_roll; // last safe touchdown before the riser
+        const double hi = xr + edge_margin;         // first safe touchdown on the tread above
+        if (x > lo && x < hi)
+        {
+            x = (x - lo < hi - x) ? lo : hi;
+        } // end if
+    } // end for
+    return x;
+} // end edge_safe_foothold

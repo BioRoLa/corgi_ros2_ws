@@ -8,6 +8,7 @@
 #include <chrono>
 #include <array>
 #include <string>
+#include <functional>
 #include "corgi_utils/leg_model.hpp"
 #include "corgi_utils/bezier.hpp"
 #include "corgi_utils/swing_planner.hpp"
@@ -48,6 +49,27 @@ class WalkGait {
         std::array<double, 8> get_init_eta(double step_length_);
         // Longest step_length the foot arc can cover at the given stand height.
         double max_step_length(double stand_height_);
+
+        // ---- Terrain (optional; flat ground when unset) ----
+        // Heights are relative to the ground the gait starts on and are
+        // queried at world x = gait x + world offset.
+        using HeightFn = std::function<double(double)>;
+        struct Riser {
+            double x;       // world x of the riser face (m)
+            double height;  // step up at the riser (m)
+        };
+        // ground: terrain height at a contact point. hip_ground: smoothed
+        // terrain under a hip (the hip rides stand_height above it). risers:
+        // step faces, for edge-aware footholds; edge_margin: closest a contact
+        // lands behind a riser's top edge (m).
+        void set_terrain(HeightFn ground, HeightFn hip_ground, std::vector<Riser> risers, double edge_margin = 0.03);
+        // Offset from gait x to world x; update it from the measured body
+        // position, since the robot does not track the gait's hip x exactly.
+        void set_world_offset(double offset);
+        // Body (mid-hip) x in the gait frame.
+        double body_x() const;
+        // Current foothold of each leg in world x and height.
+        std::array<std::array<double, 2>, 4> get_footholds() const;
 
         double velocity     = 0.1;
         double stand_height = 0.25;
@@ -103,6 +125,20 @@ class WalkGait {
         double new_diff_step_length = 0.0;  // New differential step length
         double diff_dS = 0.0;   // Differential dS
         int sign_diff[4] = {0, 0, 0, 0};   // Differential sign
+
+        // Terrain
+        HeightFn ground_fn;
+        HeightFn hip_ground_fn;
+        std::vector<Riser> risers;
+        double edge_margin = 0.03;
+        double world_offset = 0.0;
+        double ground(double x) const { return ground_fn ? ground_fn(x + world_offset) : 0.0; }
+        double hip_ground(double x) const { return hip_ground_fn ? hip_ground_fn(x + world_offset) : 0.0; }
+        // Moves a touchdown contact x (gait frame) out of the band in front of
+        // and on top of each riser edge where the wheel would run into the
+        // riser or land on its edge; stance_roll is how far the contact rolls
+        // forward during stance.
+        double edge_safe_foothold(double x, double stance_roll) const;
 
         // Largest touchdown beta allowed at the current stand height.
         double beta_limit(double stand_height_);

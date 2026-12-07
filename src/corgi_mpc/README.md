@@ -92,6 +92,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `config_path` | `~/corgi_ws/corgi_ros2_ws/src/corgi_mpc/config/config.yaml` | MPC weights, mass, force limits |
 | `stair.first_riser`, `stair.riser`, `stair.tread`, `stair.steps` | 0.6, 0 (flat), 0.3, 3 | known stair along world +x (m) |
 | `stair.smooth`, `stair.pitch_gain` | 0.3, 1.0 | ramp length per riser (m); body pitch share of the hip-to-hip slope |
+| `stair.edge_footholds` | false | move footholds off riser edges (experimental, see Stairs) |
 | `fall.max_tilt` | 45 | roll or pitch (deg) past which the walk stops |
 | `fall.hold_scale` | 0.0 | swing gains applied to the legs after a fall (0: limp) |
 
@@ -112,10 +113,19 @@ ros2 launch corgi_sim Corgi_launch_stair.py world:=Corgi_ABAD_stair_h5_d30.wbt
 ros2 launch corgi_mpc mpc_walk.launch.py environment:=sim state_source:=sim_driver stair:=h5_d30
 ```
 
-The leg trajectory is still `WalkGait`'s flat-ground gait, so the front wheel
-runs into the first riser and the robot tips over; footholds on the steps
-are not done yet. The reference publishes on `mpc/body_reference`
-(x, ground height, z_ref, pitch_ref, z, pitch).
+`WalkGait` gets the same stair (`set_terrain`): each hip rides the stand
+height above the smoothed stair under it, footholds are placed at the stair's
+height, and a swing that steps up lifts its apex by the riser. The gait's x is
+mapped to world x with the measured body position (`set_world_offset`).
+Footholds are not yet chosen relative to the edges: on the 5 cm stair the
+robot tracks height and pitch to within 1-2 cm and 2 deg onto the first steps,
+then a foot catches a riser and it tips (x = 0.83 m at 12 s).
+`stair.edge_footholds:=true` moves each touchdown out of the band where the
+wheel would run into a riser or land on its edge, but with the walk's fixed
+timing that stretches the leg past the foot arc and the robot falls sooner;
+it is off by default. The reference publishes on `mpc/body_reference`
+(x, ground height, z_ref, pitch_ref, z, pitch) and the footholds on
+`walk/footholds` (world x, height per leg).
 
 **Falls.** Past `fall.max_tilt` the walk stops for good: no gait, no MPC
 forces, zero foot force, legs at their measured pose with the swing gains

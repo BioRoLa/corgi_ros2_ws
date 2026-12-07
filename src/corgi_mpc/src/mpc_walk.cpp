@@ -79,6 +79,10 @@ int main(int argc, char **argv) {
     stair.steps       = node->declare_parameter<int>("stair.steps", stair.steps);
     stair.smooth      = node->declare_parameter<double>("stair.smooth", stair.smooth);
     stair.pitch_gain  = node->declare_parameter<double>("stair.pitch_gain", stair.pitch_gain);
+    // Move footholds off the riser edges (WalkGait::edge_safe_foothold). Off by
+    // default: with the walk's fixed timing a foothold can only move a few cm
+    // before the stance sweep leaves the foot arc.
+    const bool stair_edge_footholds = node->declare_parameter<bool>("stair.edge_footholds", false);
     stair.hip_spacing = corgi_robot::wheel_base;
     // Fall detection: past this roll or pitch the walk stops for good (no
     // gait, no MPC forces, zero foot force) and the legs go limp.
@@ -163,6 +167,8 @@ int main(int argc, char **argv) {
     auto contact_pub = node->create_publisher<corgi_msgs::msg::ContactStateStamped>(contact_topic, 10);
     // [x, ground under the body, z_ref, pitch_ref, z, pitch] for logging
     auto body_ref_pub = node->create_publisher<std_msgs::msg::Float64MultiArray>("mpc/body_reference", 10);
+    // [x, z] of each leg's current foothold in world x (gait terrain), for logging
+    auto foothold_pub = node->create_publisher<std_msgs::msg::Float64MultiArray>("walk/footholds", 10);
     auto trigger_sub = node->create_subscription<corgi_msgs::msg::TriggerStamped>(
         "trigger", 10, [&](const corgi_msgs::msg::TriggerStamped::SharedPtr msg) { trigger = msg->enable; });
     auto motor_state_sub = node->create_subscription<corgi_msgs::msg::MotorStateStamped>(
@@ -247,6 +253,15 @@ int main(int argc, char **argv) {
     walk_gait.set_step_height(step_height);
     walk_gait.set_step_length(step_length);
     walk_gait.set_velocity(0.0);
+    if (stair.active()) {
+        // Footholds on the treads (clear of the riser edges), hips riding the
+        // smoothed stair, swing apex raised by each step up.
+        std::vector<WalkGait::Riser> risers;
+        if (stair_edge_footholds)
+            for (int k = 0; k < stair.steps; ++k) risers.push_back({stair.first_riser + k * stair.tread, stair.riser});
+        walk_gait.set_terrain([&stair](double x) { return stair.terrain(x); },
+                              [&stair](double x) { return stair.smoothed(x); }, risers);
+    }
 
     // Standing pose in motor coordinates (init_eta stores beta negated for A and D)
     std::array<Eigen::Vector3d, 4> stand_pose;
@@ -489,6 +504,15 @@ int main(int argc, char **argv) {
                                                    target_vel * heading.x(), target_vel * heading.y(),
                                                    stair.ground_slope(s_k) * vx_k,
                                                    -mpc.gravity;
+        }
+        // The robot does not track the gait's hip x exactly (it lags on flat
+        // ground by about 10 %): keep the gait's terrain lookups on the
+        // measured body x.
+        if (stair.active()) walk_gait.set_world_offset(pos.x() - walk_gait.body_x());
+        {
+            std_msgs::msg::Float64MultiArray foot_msg;
+            for (const auto &f : walk_gait.get_footholds()) { foot_msg.data.push_back(f[0]); foot_msg.data.push_back(f[1]); }
+            foothold_pub->publish(foot_msg);
         }
         {
             std_msgs::msg::Float64MultiArray ref_msg;
