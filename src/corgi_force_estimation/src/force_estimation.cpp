@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "corgi_force_estimation/force_estimation.hpp"
 
 KinematicsHelper::KinematicsHelper(bool sim)
@@ -282,10 +283,12 @@ Eigen::MatrixXd ForceEstimator::estimate(double theta, double beta, double gamma
     Eigen::Matrix3d world_from_leg = world_from_body * frame.body_from_leg;
     Eigen::Vector3d normal = world_from_leg.transpose() * Eigen::Vector3d::UnitZ();
     Eigen::Vector3d model = frame.model_angles(theta, beta, gamma);
-    theta = model.x();
+    LegModel& leg_model = kinematics_.get_leg_model();
+    // The contact polynomials are fitted on [theta0, max_theta]; outside it
+    // (a linkage pushed past its stop, possible in simulation) they diverge.
+    theta = std::clamp(model.x(), leg_model.theta0, leg_model.max_theta);
     double model_beta = model.y();
     double model_gamma = model.z();
-    LegModel& leg_model = kinematics_.get_leg_model();
     leg_model.contact_map_3d(theta, model_beta, model_gamma,
                             std::array<double, 3>{normal.x(), normal.y(), normal.z()});
 

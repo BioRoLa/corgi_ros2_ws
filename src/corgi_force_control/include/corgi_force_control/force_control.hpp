@@ -1,6 +1,7 @@
 #ifndef FORCE_CONTROL_HPP
 #define FORCE_CONTROL_HPP
 
+#include <array>
 #include <iostream>
 #include <algorithm>
 #include <vector>
@@ -71,6 +72,8 @@ private:
     bool directions_received_ = false;
     bool imu_received_ = false;
     bool imp_cmd_received_ = false;
+    // Legs past the workspace guard run joint PD instead of impedance (see timer_cb).
+    std::array<bool, 4> out_of_workspace_ = {false, false, false, false};
 
     // State variables
     std::vector<Eigen::MatrixXd> phi_vel_prev_modules_;

@@ -231,6 +231,23 @@ on, the estimator drops its old constant 0.9 kg leg-weight offset. The hardware
 model angles have not been checked against this convention, so hardware keeps
 `leg_gravity:=false` until it is fitted there.
 
+**Leg extension limits.** The contact polynomials behind the Jacobian are
+fitted on theta in [17, 160] deg and diverge outside it. Near full extension
+the leg is also singular: theta barely moves the foot, so the Cartesian
+impedance has almost no stiffness along theta and its coupling torques fight
+the motor PD. In Webots (no stop on the linkage) a rear leg pushing down while
+the front wheel climbed a stair riser ran past 160 deg; the joint gains reached
+1e30 and the motors spun at 370 rad/s, throwing the robot. Force control now:
+
+- clamps theta to [17, 160] deg for the Jacobian (force estimation too);
+- fades the force command to zero over the last 10 deg before 160;
+- caps the joint gains sent to the motors at kp 500 N m/rad, kd 25 N m s/rad
+  (walking uses about 35-110 and 3.5-11);
+- switches a leg past 150 deg to joint PD (kp 90, kd 1.75) towards its
+  commanded pose until it is back below 140 deg, logging both transitions.
+
+On the 5 cm stair the legs now peak at 152 deg; the flat MPC walk is unchanged.
+
 ## Other real-hardware experiments
 
 Start the hardware driver and IMU first. Use separate terminals for the following commands.

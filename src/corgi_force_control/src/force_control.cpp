@@ -1,5 +1,24 @@
 #include "corgi_force_control/force_control.hpp"
 
+#include <algorithm>
+
+namespace {
+// Force command fades to zero over the last 10 deg of leg extension.
+constexpr double kForceFadeTheta = 10.0 / 180.0 * M_PI;
+// Caps on the joint PD gains sent to the motors (N m/rad, N m s/rad).
+constexpr double kMaxJointKp = 500.0;
+constexpr double kMaxJointKd = 25.0;
+// Workspace guard: past kGuardTheta of leg extension the leg is near its
+// singular, fully extended pose, where the Cartesian impedance has almost no
+// stiffness along theta and its coupling terms fight the motor PD. Such a leg
+// runs joint PD towards its commanded pose until theta is back below
+// kGuardReleaseTheta.
+constexpr double kGuardTheta = 150.0 / 180.0 * M_PI;
+constexpr double kGuardReleaseTheta = 140.0 / 180.0 * M_PI;
+constexpr double kGuardKp = 90.0;   // walk_open's joint gains
+constexpr double kGuardKd = 1.75;
+}  // namespace
+
 ForceControlNode::ForceControlNode()
     : Node("force_control"),
       sim_(this->get_parameter_or<bool>("use_sim_time", false)),
@@ -88,6 +107,10 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
     // Use contact_map_3d to get alpha and contact point
     Eigen::Vector3d normal = world_from_leg.transpose() * Eigen::Vector3d::UnitZ();
     Eigen::Vector3d model = frame.model_angles(motor_state_->theta, motor_state_->beta, motor_state_->gamma);
+    // The contact polynomials are fitted on [theta0, max_theta]; outside it (a
+    // linkage pushed past its stop, possible in simulation) the Jacobian and
+    // the joint gains derived from it diverge.
+    model.x() = std::clamp(model.x(), legmodel.theta0, legmodel.max_theta);
     double model_beta = model.y();
     double model_gamma = model.z();
     legmodel.contact_map_3d(model.x(), model_beta, model_gamma,
@@ -97,6 +120,12 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
     Eigen::Matrix3d J_leg = kinematics_.contact_jacobian_3d(model.x(), model_beta, model_gamma);
     // Cartesian commands and impedance axes are world-frame; columns are [L,R,H].
     Eigen::Matrix3d J_fb = world_from_leg * corgi_force::motor_jacobian(J_leg, frame);
+
+    // A leg near full extension cannot push: fade the force command to zero
+    // over the last kForceFadeTheta before max_theta, so an unloaded leg is
+    // not driven past its stop.
+    const double extension_margin = legmodel.max_theta - model.x();
+    if (extension_margin < kForceFadeTheta) force_des *= std::max(0.0, extension_margin) / kForceFadeTheta;
 
     Eigen::MatrixXd phi_vel(3, 1);
     phi_vel << motor_state_->velocity_l, motor_state_->velocity_r, motor_state_->velocity_h;
@@ -140,14 +169,15 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
     Eigen::MatrixXd K_joint = J_fb.transpose() * K * J_fb;
     Eigen::MatrixXd B_joint = J_fb.transpose() * B * J_fb;
 
-    // Extract diagonal terms for actual PD controller
-    double kp_l_cmd = K_joint(0, 0);
-    double kp_r_cmd = K_joint(1, 1);
-    double kp_h_cmd = K_joint(2, 2);
+    // Extract diagonal terms for actual PD controller (capped: a safety net
+    // for near-singular Jacobians; normal walking stays far below the caps)
+    double kp_l_cmd = std::min(K_joint(0, 0), kMaxJointKp);
+    double kp_r_cmd = std::min(K_joint(1, 1), kMaxJointKp);
+    double kp_h_cmd = std::min(K_joint(2, 2), kMaxJointKp);
 
-    double kd_l_cmd = B_joint(0, 0);
-    double kd_r_cmd = B_joint(1, 1);
-    double kd_h_cmd = B_joint(2, 2);
+    double kd_l_cmd = std::min(B_joint(0, 0), kMaxJointKd);
+    double kd_r_cmd = std::min(B_joint(1, 1), kMaxJointKd);
+    double kd_h_cmd = std::min(B_joint(2, 2), kMaxJointKd);
 
     // Initial torque command
     trq_cmd = trq_cmd_base;
@@ -235,7 +265,24 @@ void ForceControlNode::timer_cb() {
     };
 
     for (int i=0; i<4; i++){
-        if (imp_cmd_modules[i]->kx == 0 && imp_cmd_modules[i]->ky == 0 && imp_cmd_modules[i]->kz == 0 && 
+        // Leg extension (theta) from the motor angles; the guard uses the raw value.
+        const double theta_fb = leg_frames_[i].model_angles(motor_state_modules[i]->theta, motor_state_modules[i]->beta,
+                                                            motor_state_modules[i]->gamma).x();
+        if (!out_of_workspace_[i] && theta_fb > kGuardTheta) {
+            out_of_workspace_[i] = true;
+            RCLCPP_WARN(this->get_logger(), "Leg %d theta %.1f deg past %.0f: joint PD until below %.0f",
+                        i, theta_fb * 180.0 / M_PI, kGuardTheta * 180.0 / M_PI, kGuardReleaseTheta * 180.0 / M_PI);
+        } else if (out_of_workspace_[i] && theta_fb < kGuardReleaseTheta) {
+            out_of_workspace_[i] = false;
+            RCLCPP_INFO(this->get_logger(), "Leg %d back in the workspace (theta %.1f deg)", i, theta_fb * 180.0 / M_PI);
+        }
+
+        if (out_of_workspace_[i]) {
+            position_control(imp_cmd_modules[i], motor_cmd_modules[i]);
+            for (double *kp : {&motor_cmd_modules[i]->kp_l, &motor_cmd_modules[i]->kp_r, &motor_cmd_modules[i]->kp_h}) *kp = kGuardKp;
+            for (double *kd : {&motor_cmd_modules[i]->kd_l, &motor_cmd_modules[i]->kd_r, &motor_cmd_modules[i]->kd_h}) *kd = kGuardKd;
+        }
+        else if (imp_cmd_modules[i]->kx == 0 && imp_cmd_modules[i]->ky == 0 && imp_cmd_modules[i]->kz == 0 && 
             imp_cmd_modules[i]->bx == 0 && imp_cmd_modules[i]->by == 0 && imp_cmd_modules[i]->bz == 0) {
             position_control(imp_cmd_modules[i], motor_cmd_modules[i]);
         }
