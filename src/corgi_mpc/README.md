@@ -35,6 +35,7 @@ The launch file starts legacy odometry (`corgi_odometry_legacy`,
 | `environment` | `sim` | `sim` or `real` |
 | `state_source` | `odom_legacy` | `odom_legacy`, or `sim_driver` (simulation only) |
 | `use_sim_time` | `auto` | follows `environment` |
+| `stair` | `none` | `hXX_dYY`: body reference for corgi_sim's `Corgi_ABAD_stair_hXX_dYY.wbt`; needs `sim_driver` |
 | `params_file` | empty | YAML with `mpc_walk` parameters, under `corgi_mpc: ros__parameters:` |
 
 `state_source:=sim_driver` reads `/tf` (`odom` to `base_link`) and
@@ -89,12 +90,38 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `state_source` | `odom_legacy` | as above |
 | `position_topic`, `velocity_topic`, `height_topic`, `contact_topic` | legacy odometry topics | state inputs for `odom_legacy` |
 | `config_path` | `~/corgi_ws/corgi_ros2_ws/src/corgi_mpc/config/config.yaml` | MPC weights, mass, force limits |
+| `stair.first_riser`, `stair.riser`, `stair.tread`, `stair.steps` | 0.6, 0 (flat), 0.3, 3 | known stair along world +x (m) |
+| `stair.smooth`, `stair.pitch_gain` | 0.3, 1.0 | ramp length per riser (m); body pitch share of the hip-to-hip slope |
+| `fall.max_tilt` | 45 | roll or pitch (deg) past which the walk stops |
+| `fall.hold_scale` | 0.0 | swing gains applied to the legs after a fall (0: limp) |
 
 **Stopping.** `WalkGait` advances the swing with the distance walked, so slowing
 down keeps a leg in the air longer and at zero speed freezes it there. After
 `duration` the robot keeps cruise speed until all four feet are down (3 s
 timeout), then holds the last pose with an even share of the weight on each
 leg and stance gains.
+
+**Stairs (simulation).** With `stair.riser` > 0 the height and pitch reference
+follow the stair under the body (include/stair_reference.hpp): the steps are
+smoothed into ramps and sampled under the front and rear hips; height is the
+stand height plus their mean, pitch the slope between them. Run it with
+corgi_sim's stair worlds:
+
+```bash
+ros2 launch corgi_sim Corgi_launch_stair.py world:=Corgi_ABAD_stair_h5_d30.wbt
+ros2 launch corgi_mpc mpc_walk.launch.py environment:=sim state_source:=sim_driver stair:=h5_d30
+```
+
+The leg trajectory is still `WalkGait`'s flat-ground gait, so the front wheel
+runs into the first riser and the robot tips over; footholds on the steps
+are not done yet. The reference publishes on `mpc/body_reference`
+(x, ground height, z_ref, pitch_ref, z, pitch).
+
+**Falls.** Past `fall.max_tilt` the walk stops for good: no gait, no MPC
+forces, zero foot force, legs at their measured pose with the swing gains
+times `fall.hold_scale`. The default is limp: in Webots, holding a fallen
+robot's legs with the swing impedance threw it metres across the floor,
+while limp it lay still.
 
 ## Simulation results
 

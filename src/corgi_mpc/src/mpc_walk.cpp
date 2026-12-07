@@ -80,6 +80,13 @@ int main(int argc, char **argv) {
     stair.smooth      = node->declare_parameter<double>("stair.smooth", stair.smooth);
     stair.pitch_gain  = node->declare_parameter<double>("stair.pitch_gain", stair.pitch_gain);
     stair.hip_spacing = corgi_robot::wheel_base;
+    // Fall detection: past this roll or pitch the walk stops for good (no
+    // gait, no MPC forces, zero foot force) and the legs go limp.
+    const double max_tilt = node->declare_parameter<double>("fall.max_tilt", 45.0) * M_PI / 180.0;
+    // Scales the swing impedance that holds the legs after a fall. 0 (limp)
+    // by default: in Webots, holding a fallen robot's legs with the swing
+    // impedance threw it metres across the floor; limp, it lies still.
+    const double fall_hold_scale = node->declare_parameter<double>("fall.hold_scale", 0.0);
     // Impedance about the gait trajectory, world x / y / z
     Gains stance, swing;
     stance.kx = node->declare_parameter<double>("stance.kx", 2000.0);
@@ -333,14 +340,16 @@ int main(int argc, char **argv) {
     // four feet are down (or settle_timeout passes), then stands.
     const int settle_timeout = 3 * mpc.freq;
     bool standing = false;
+    bool fallen = false;
 
     int loop_count = 0;
     while (rclcpp::ok()) {
         rclcpp::spin_some(node);
 
-        if (standing) {
-            // Hold the last stance pose with an even share of the weight, so
-            // force control is not left holding the last MPC forces.
+        if (standing || fallen) {
+            // Keep publishing the hold command set when the walk ended:
+            // standing, the last stance pose with an even share of the
+            // weight; fallen, the measured pose with zero force.
             publish_cmd();
             if (!sleep_one_period()) break;
             continue;
@@ -382,6 +391,31 @@ int main(int argc, char **argv) {
         double pitch = -std::asin(std::max(-1.0, std::min(1.0, world_from_body(2, 0))));
         double yaw = std::atan2(world_from_body(1, 0), world_from_body(0, 0));
         Eigen::Vector3d ang_vel = world_from_body * ang_vel_body;
+
+        if (std::abs(roll) > max_tilt || std::abs(pitch) > max_tilt) {
+            // Fallen: stop the gait and the MPC, zero the foot forces and set
+            // the legs to their measured pose with the (scaled) swing gains.
+            RCLCPP_ERROR(node->get_logger(), "Fall detected (roll %.1f deg, pitch %.1f deg, limit %.1f): walk stopped, leg gains x%.2f",
+                         roll * 180.0 / M_PI, pitch * 180.0 / M_PI, max_tilt * 180.0 / M_PI, fall_hold_scale);
+            for (int i = 0; i < 4; ++i) {
+                if (motor_state_received) {
+                    imp_cmd_modules[i]->theta = motor_state_modules[i]->theta;
+                    imp_cmd_modules[i]->beta = motor_state_modules[i]->beta;
+                    imp_cmd_modules[i]->gamma = motor_state_modules[i]->gamma;
+                }
+                imp_cmd_modules[i]->fx = 0.0;
+                imp_cmd_modules[i]->fy = 0.0;
+                imp_cmd_modules[i]->fz = 0.0;
+                Gains hold = swing;
+                hold.kx *= fall_hold_scale; hold.ky *= fall_hold_scale; hold.kz *= fall_hold_scale;
+                hold.bx *= fall_hold_scale; hold.by *= fall_hold_scale; hold.bz *= fall_hold_scale;
+                set_gains(imp_cmd_modules[i], hold);
+            }
+            fallen = true;
+            publish_cmd();
+            if (!sleep_one_period()) break;
+            continue;
+        }
 
         // Foot positions relative to the CoM, from the measured joint angles
         std::array<Eigen::Vector3d, 4> r;
