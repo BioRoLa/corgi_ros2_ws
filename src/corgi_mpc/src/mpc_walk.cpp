@@ -31,6 +31,7 @@
 #include "corgi_walk/walk_gait.hpp"
 
 #include "mpc.hpp"
+#include "stair_reference.hpp"
 
 namespace {
 
@@ -69,6 +70,16 @@ int main(int argc, char **argv) {
     const double step_length  = node->declare_parameter<double>("step_length", 0.3);
     const double step_height  = node->declare_parameter<double>("step_height", 0.04);
     const double duration     = node->declare_parameter<double>("duration", 20.0);     // s of walking, ramp-up included
+    // Known stair ahead along world +x (simulation, state_source:=sim_driver).
+    // stair.riser 0 (default) keeps the flat-ground reference.
+    StairReference stair;
+    stair.first_riser = node->declare_parameter<double>("stair.first_riser", stair.first_riser);
+    stair.riser       = node->declare_parameter<double>("stair.riser", stair.riser);
+    stair.tread       = node->declare_parameter<double>("stair.tread", stair.tread);
+    stair.steps       = node->declare_parameter<int>("stair.steps", stair.steps);
+    stair.smooth      = node->declare_parameter<double>("stair.smooth", stair.smooth);
+    stair.pitch_gain  = node->declare_parameter<double>("stair.pitch_gain", stair.pitch_gain);
+    stair.hip_spacing = corgi_robot::wheel_base;
     // Impedance about the gait trajectory, world x / y / z
     Gains stance, swing;
     stance.kx = node->declare_parameter<double>("stance.kx", 2000.0);
@@ -95,6 +106,15 @@ int main(int argc, char **argv) {
     if (state_source != "odom_legacy" && state_source != "sim_driver") {
         RCLCPP_ERROR(node->get_logger(), "state_source must be odom_legacy or sim_driver");
         return 1;
+    }
+
+    if (stair.active()) {
+        if (state_source != "sim_driver") {
+            RCLCPP_ERROR(node->get_logger(), "stair.* needs state_source:=sim_driver (the stair is placed in world x)");
+            return 1;
+        }
+        RCLCPP_INFO(node->get_logger(), "Stair reference: %d steps of %.3f m x %.3f m from x = %.2f m, smooth %.2f m, pitch gain %.2f",
+                    stair.steps, stair.riser, stair.tread, stair.first_riser, stair.smooth, stair.pitch_gain);
     }
 
     if (state_source == "sim_driver" && !sim) {
@@ -135,6 +155,8 @@ int main(int argc, char **argv) {
 
     auto imp_cmd_pub = node->create_publisher<corgi_msgs::msg::ImpedanceCmdStamped>("impedance/command", 10);
     auto contact_pub = node->create_publisher<corgi_msgs::msg::ContactStateStamped>(contact_topic, 10);
+    // [x, ground under the body, z_ref, pitch_ref, z, pitch] for logging
+    auto body_ref_pub = node->create_publisher<std_msgs::msg::Float64MultiArray>("mpc/body_reference", 10);
     auto trigger_sub = node->create_subscription<corgi_msgs::msg::TriggerStamped>(
         "trigger", 10, [&](const corgi_msgs::msg::TriggerStamped::SharedPtr msg) { trigger = msg->enable; });
     auto motor_state_sub = node->create_subscription<corgi_msgs::msg::MotorStateStamped>(
@@ -420,14 +442,25 @@ int main(int argc, char **argv) {
         // Keep the yaw error continuous across +-pi.
         x(2) = yaw_ref + std::remainder(yaw - yaw_ref, 2.0 * M_PI);
 
+        // Height and pitch follow the stair under the body (flat: stand_height,
+        // level). Sampled where the body will be along the horizon, from its
+        // measured x, so the reference does not climb ahead of the robot.
         Eigen::VectorXd x_ref((mpc.N - 1) * mpc.n_x);
         for (int k = 0; k < mpc.N - 1; ++k) {
             Eigen::Vector2d pos_k = pos_ref + (k + 1) * mpc.dt * target_vel * heading;
-            x_ref.segment(k * mpc.n_x, mpc.n_x) << 0.0, 0.0, yaw_ref,
-                                                   pos_k.x(), pos_k.y(), stand_height,
-                                                   0.0, 0.0, 0.0,
-                                                   target_vel * heading.x(), target_vel * heading.y(), 0.0,
+            const double s_k = pos.x() + (k + 1) * mpc.dt * target_vel * heading.x();
+            const double vx_k = target_vel * heading.x();
+            x_ref.segment(k * mpc.n_x, mpc.n_x) << 0.0, stair.pitch(s_k), yaw_ref,
+                                                   pos_k.x(), pos_k.y(), stand_height + stair.ground(s_k),
+                                                   0.0, stair.pitch_slope(s_k) * vx_k, 0.0,
+                                                   target_vel * heading.x(), target_vel * heading.y(),
+                                                   stair.ground_slope(s_k) * vx_k,
                                                    -mpc.gravity;
+        }
+        {
+            std_msgs::msg::Float64MultiArray ref_msg;
+            ref_msg.data = {pos.x(), stair.ground(pos.x()), x_ref(5), x_ref(1), pos.z(), pitch};
+            body_ref_pub->publish(ref_msg);
         }
 
         mpc.update_model(yaw, r);

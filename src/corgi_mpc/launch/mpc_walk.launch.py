@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Closed-loop MPC walk: mpc_walk with force estimation, force control and odometry."""
+"""Closed-loop MPC walk: mpc_walk with force estimation, force control and odometry.
+
+stair:=h5_d30 gives the MPC the body reference for corgi_sim's
+Corgi_ABAD_stair_h5_d30.wbt (5 cm risers, 30 cm treads, 3 steps from
+x = 0.6 m); it needs state_source:=sim_driver. Default none (flat).
+"""
+
+import re
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -32,6 +39,15 @@ def _setup(context):
 
     params = [{'use_sim_time': use_sim_time}]
     mpc_params = [{'use_sim_time': use_sim_time, 'state_source': state_source}]
+    stair = get('stair')
+    if stair != 'none':
+        match = re.fullmatch(r'h(\d+)_d(\d+)', stair)
+        if not match:
+            raise ValueError('stair must be none or look like h5_d30 (riser cm, tread cm)')
+        if state_source != 'sim_driver':
+            raise ValueError('stair:= needs state_source:=sim_driver')
+        mpc_params.append({'stair.riser': int(match.group(1)) / 100.0,
+                           'stair.tread': int(match.group(2)) / 100.0})
     params_file = get('params_file')
     if params_file:
         mpc_params.append(params_file)
@@ -61,6 +77,7 @@ def generate_launch_description():
         ('environment', 'sim', 'sim or real'),
         ('state_source', 'odom_legacy', 'odom_legacy, or sim_driver (Webots ground truth)'),
         ('use_sim_time', 'auto', 'auto (follows environment), true or false'),
+        ('stair', 'none', 'none, or hXX_dYY to match corgi_sim Corgi_ABAD_stair_hXX_dYY.wbt'),
         ('params_file', '', 'optional YAML with mpc_walk parameters (gait, gains, stop)'),
     )
     return LaunchDescription([
