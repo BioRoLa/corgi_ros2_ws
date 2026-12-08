@@ -149,6 +149,10 @@ FRD frame. The parameter and the physical mount must change together, and
 `check_imu_frames.py` cannot catch a wrong one (quaternion and rate stay
 consistent with each other) -- only the push test does: nose down → +pitch and
 +wy, left side down → −roll, turning left → +yaw.
+`imu_raw_node` (`/imu_raw`, for `corgi_odometry`) uses the same mount and body
+frame and takes the same parameter, but its `linear_acceleration` keeps gravity
+(+9.81 on z when level) and its orientation is always identity. The CV7 has one
+port, so it cannot run alongside `imu_node`.
 **Gait gains tuned on the mirror must flip**: `k_pitch` on the robot takes the
 sim's sign again (−0.30, not +0.30), `d_pitch` the same sign as `k_pitch`, and
 any hardware `k_yaw` / heading gain reverses.
