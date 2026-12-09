@@ -281,19 +281,17 @@ Eigen::MatrixXd ForceEstimator::estimate(double theta, double beta, double gamma
                                         const Eigen::Matrix3d& world_from_body, const corgi_force::LegFrame& frame) {
     Eigen::Matrix3d world_from_leg = world_from_body * frame.body_from_leg;
     Eigen::Vector3d normal = world_from_leg.transpose() * Eigen::Vector3d::UnitZ();
-    Eigen::Vector3d model = frame.model_angles(theta, beta, gamma);
-    theta = model.x();
-    double model_beta = model.y();
-    double model_gamma = model.z();
+    double model_beta = beta;
+    double model_gamma = gamma;
     LegModel& leg_model = kinematics_.get_leg_model();
     leg_model.contact_map_3d(theta, model_beta, model_gamma,
                             std::array<double, 3>{normal.x(), normal.y(), normal.z()});
 
     Eigen::Matrix3d model_jacobian = kinematics_.contact_jacobian_3d(theta, model_beta, model_gamma);
-    Eigen::Matrix3d jacobian = world_from_leg * corgi_force::motor_jacobian(model_jacobian, frame);
+    Eigen::Matrix3d jacobian = world_from_leg * model_jacobian;
     Eigen::Vector3d torque(torque_l, torque_r, torque_h);
     // Statics: torque + leg weight + J^T * (ground reaction) = 0.
-    torque += gravity_.motor_torque(model_beta, world_from_leg, frame);
+    torque += gravity_.motor_torque(model_beta, world_from_leg);
     // Least-squares reaction force remains finite at singular contact configurations.
     return jacobian.transpose().completeOrthogonalDecomposition().solve(-torque);
 }
@@ -334,15 +332,7 @@ ForceEstimationNode::ForceEstimationNode()
         RCLCPP_INFO(this->get_logger(), "Real hardware mode: using system wall clock.");
     }
 
-    for (int i = 0; i < 4; ++i) leg_frames_[i] = corgi_force::leg_frame(i, sim_);
-    if (sim_) {
-        directions_sub_ = this->create_subscription<std_msgs::msg::Float64MultiArray>(
-            "motor/directions", rclcpp::QoS(1).transient_local(),
-            [this](const std_msgs::msg::Float64MultiArray::SharedPtr msg) {
-                directions_received_ = corgi_force::update_directions(msg->data, leg_frames_);
-                if (!directions_received_) RCLCPP_ERROR(this->get_logger(), "Invalid motor/directions: expected 20 signs (+1 or -1)");
-            });
-    }
+    for (int i = 0; i < 4; ++i) leg_frames_[i] = corgi_force::leg_frame(i);
 
     motor_state_sub_ = this->create_subscription<corgi_msgs::msg::MotorStateStamped>(
         "motor/state", 10,
@@ -368,10 +358,10 @@ void ForceEstimationNode::imu_cb(const corgi_msgs::msg::ImuStamped::SharedPtr ms
 }
 
 void ForceEstimationNode::timer_cb() {
-    if (!motor_state_received_ || !imu_received_ || (sim_ && !directions_received_)) return;
+    if (!motor_state_received_ || !imu_received_) return;
     Eigen::Quaterniond quaternion(imu_.orientation.w, imu_.orientation.x, imu_.orientation.y, imu_.orientation.z);
     Eigen::Matrix3d world_from_body;
-    if (!corgi_force::body_rotation(quaternion, sim_, world_from_body)) return;
+    if (!corgi_force::body_rotation(quaternion, world_from_body)) return;
 
     std::vector<corgi_msgs::msg::MotorState*> motor_state_modules = {
         &motor_state_.module_a,

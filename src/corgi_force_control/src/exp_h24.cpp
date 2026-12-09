@@ -34,8 +34,6 @@ private:
     // State variables
     bool trigger_;
     std::array<corgi_force::LegFrame, 4> leg_frames_;
-    rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr directions_sub_;
-    bool directions_received_ = false;
     double mg_;
     double s_;
     double h_;
@@ -80,14 +78,7 @@ ImpedanceCmdPublisherNode::ImpedanceCmdPublisherNode()
         RCLCPP_INFO(this->get_logger(), "Real hardware mode: using system wall clock.");
     }
 
-    for (int i = 0; i < 4; ++i) leg_frames_[i] = corgi_force::leg_frame(i, sim_);
-    if (sim_) {
-        directions_sub_ = this->create_subscription<std_msgs::msg::Float64MultiArray>(
-            "motor/directions", rclcpp::QoS(1).transient_local(),
-            [this](const std_msgs::msg::Float64MultiArray::SharedPtr msg) {
-                directions_received_ = corgi_force::update_directions(msg->data, leg_frames_);
-            });
-    }
+    for (int i = 0; i < 4; ++i) leg_frames_[i] = corgi_force::leg_frame(i);
 
     const double default_b = sim_ ? 200.0 : 80.0;
     const double default_k = sim_ ? 4000.0 : 2000.0;
@@ -173,9 +164,8 @@ void ImpedanceCmdPublisherNode::execute_initialization_phase() {
 
         model_target_ = eta;
         for (int module = 0; module < 4; ++module) {
-            const auto& frame = leg_frames_[module];
-            double model_beta = (module == 0 || module == 3) ? -eta[1] : eta[1];
-            Eigen::Vector3d target = frame.motor_angles({eta[0], model_beta, eta[2]});
+            double model_beta = eta[1];
+            Eigen::Vector3d target = Eigen::Vector3d(eta[0], model_beta, eta[2]);
             imp_cmd_modules_[module]->theta = target.x();
             imp_cmd_modules_[module]->beta = target.y();
             imp_cmd_modules_[module]->gamma = target.z();
@@ -249,9 +239,8 @@ void ImpedanceCmdPublisherNode::execute_control_phase() {
 
             model_target_ = eta;
             for (int module = 0; module < 4; ++module) {
-                const auto& frame = leg_frames_[module];
-                double model_beta = (module == 0 || module == 3) ? -eta[1] : eta[1];
-                Eigen::Vector3d target = frame.motor_angles({eta[0], model_beta, eta[2]});
+                double model_beta = eta[1];
+                Eigen::Vector3d target = Eigen::Vector3d(eta[0], model_beta, eta[2]);
                 imp_cmd_modules_[module]->theta = target.x();
                 imp_cmd_modules_[module]->beta = target.y();
                 imp_cmd_modules_[module]->gamma = target.z();
@@ -295,14 +284,6 @@ void ImpedanceCmdPublisherNode::execute_control_phase() {
 }
 
 void ImpedanceCmdPublisherNode::run() {
-    if (sim_) {
-        RCLCPP_INFO(this->get_logger(), "Waiting for motor/directions from the simulator...");
-        while (rclcpp::ok() && !directions_received_) {
-            rclcpp::spin_some(this->get_node_base_interface());
-            rclcpp::sleep_for(std::chrono::milliseconds(10));
-        }
-        if (!rclcpp::ok()) return;
-    }
     execute_initialization_phase();
     
     rclcpp::Duration period(0, 1000000); // 1ms

@@ -30,15 +30,7 @@ ForceControlNode::ForceControlNode()
         "force/state", 10, 
         std::bind(&ForceControlNode::force_state_cb, this, std::placeholders::_1));
     
-    for (int i = 0; i < 4; ++i) leg_frames_[i] = corgi_force::leg_frame(i, sim_);
-    if (sim_) {
-        directions_sub_ = this->create_subscription<std_msgs::msg::Float64MultiArray>(
-            "motor/directions", rclcpp::QoS(1).transient_local(),
-            [this](const std_msgs::msg::Float64MultiArray::SharedPtr msg) {
-                directions_received_ = corgi_force::update_directions(msg->data, leg_frames_);
-                if (!directions_received_) RCLCPP_ERROR(this->get_logger(), "Invalid motor/directions: expected 20 signs (+1 or -1)");
-            });
-    }
+    for (int i = 0; i < 4; ++i) leg_frames_[i] = corgi_force::leg_frame(i);
 
     motor_state_sub_ = this->create_subscription<corgi_msgs::msg::MotorStateStamped>(
         "motor/state", 10, 
@@ -75,8 +67,7 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
                                        corgi_msgs::msg::MotorState* motor_state_, 
                                        corgi_msgs::msg::ForceState* force_state_, 
                                        corgi_msgs::msg::MotorCmd* motor_cmd_, 
-                                       const Eigen::Matrix3d& world_from_leg,
-                                       const corgi_force::LegFrame& frame) {
+                                       const Eigen::Matrix3d& world_from_leg) {
     // force command (3D): the force the foot applies to the ground. Feed-forward
     // only; the force estimate is for corgi_mpc.
     (void)force_state_;
@@ -87,7 +78,7 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
 
     // Use contact_map_3d to get alpha and contact point
     Eigen::Vector3d normal = world_from_leg.transpose() * Eigen::Vector3d::UnitZ();
-    Eigen::Vector3d model = frame.model_angles(motor_state_->theta, motor_state_->beta, motor_state_->gamma);
+    Eigen::Vector3d model = Eigen::Vector3d(motor_state_->theta, motor_state_->beta, motor_state_->gamma);
     double model_beta = model.y();
     double model_gamma = model.z();
     legmodel.contact_map_3d(model.x(), model_beta, model_gamma,
@@ -96,7 +87,7 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
     // calculate jacobian (foot_link decides how a foot contact loads the motors)
     Eigen::Matrix3d J_leg = kinematics_.contact_jacobian_3d(model.x(), model_beta, model_gamma);
     // Cartesian commands and impedance axes are world-frame; columns are [L,R,H].
-    Eigen::Matrix3d J_fb = world_from_leg * corgi_force::motor_jacobian(J_leg, frame);
+    Eigen::Matrix3d J_fb = world_from_leg * J_leg;
 
     Eigen::MatrixXd phi_vel(3, 1);
     phi_vel << motor_state_->velocity_l, motor_state_->velocity_r, motor_state_->velocity_h;
@@ -115,12 +106,12 @@ void ForceControlNode::force_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
     B(0, 0) = imp_cmd_->bx; B(1, 1) = imp_cmd_->by; B(2, 2) = imp_cmd_->bz;
     K(0, 0) = imp_cmd_->kx; K(1, 1) = imp_cmd_->ky; K(2, 2) = imp_cmd_->kz;
 
-    Eigen::Vector3d target_model = frame.model_angles(imp_cmd_->theta, imp_cmd_->beta, imp_cmd_->gamma);
+    Eigen::Vector3d target_model = Eigen::Vector3d(imp_cmd_->theta, imp_cmd_->beta, imp_cmd_->gamma);
     target_model.x() = std::max(target_model.x(), 17.0 / 180.0 * M_PI);
-    eta_cmd = frame.motor_angles(target_model);
+    eta_cmd = target_model;
     // Statics: torque + leg weight = J^T * (force the foot applies to the ground).
     trq_cmd_base = J_fb.transpose() * (force_des + M*(-acc_fb))
-                 - leg_gravity_.motor_torque(model_beta, world_from_leg, frame);
+                 - leg_gravity_.motor_torque(model_beta, world_from_leg);
 
     // calculate phi command
     Eigen::MatrixXd phi_des(3, 1);
@@ -196,14 +187,14 @@ void ForceControlNode::position_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_,
 void ForceControlNode::timer_cb() {
     // Match ABAD/gslip startup behavior: an impedance command is required,
     // while motor and IMU feedback may arrive after publishing begins.
-    if (!imp_cmd_received_ || (sim_ && !directions_received_)) return;
+    if (!imp_cmd_received_) return;
 
     Eigen::Matrix3d world_from_body = Eigen::Matrix3d::Identity();
     if (imu_received_) {
         Eigen::Quaterniond quaternion(
             imu_.orientation.w, imu_.orientation.x,
             imu_.orientation.y, imu_.orientation.z);
-        if (!corgi_force::body_rotation(quaternion, sim_, world_from_body)) return;
+        if (!corgi_force::body_rotation(quaternion, world_from_body)) return;
     }
 
     std::vector<corgi_msgs::msg::ImpedanceCmd*> imp_cmd_modules = {
@@ -240,10 +231,9 @@ void ForceControlNode::timer_cb() {
             position_control(imp_cmd_modules[i], motor_cmd_modules[i]);
         }
         else {
-            const auto& frame = leg_frames_[i];
-            Eigen::Matrix3d world_from_leg = world_from_body * frame.body_from_leg;
+            Eigen::Matrix3d world_from_leg = world_from_body * leg_frames_[i].body_from_leg;
             force_control(imp_cmd_modules[i], phi_vel_prev_modules_[i], motor_state_modules[i],
-                          force_state_modules[i], motor_cmd_modules[i], world_from_leg, frame);
+                          force_state_modules[i], motor_cmd_modules[i], world_from_leg);
 
         }
         phi_vel_prev_modules_[i] << motor_state_modules[i]->velocity_l, motor_state_modules[i]->velocity_r, motor_state_modules[i]->velocity_h;

@@ -47,10 +47,9 @@ void set_gains(corgi_msgs::msg::ImpedanceCmd *cmd, const Gains &g) {
 }
 
 // WalkGait keeps all legs in one sagittal frame with +x forward. The leg
-// frames of module B and C face backwards, so their model beta is mirrored.
-Eigen::Vector3d gait_to_motor(int module, const corgi_force::LegFrame &frame, double theta, double beta) {
-    double model_beta = (module == 0 || module == 3) ? beta : -beta;
-    return frame.motor_angles(Eigen::Vector3d(theta, model_beta, 0.0));
+// model's frame is x back on every leg (CONVENTIONS.md), so beta is mirrored.
+Eigen::Vector3d gait_to_motor(double theta, double beta) {
+    return Eigen::Vector3d(theta, -beta, 0.0);
 }
 
 } // namespace
@@ -119,7 +118,6 @@ int main(int argc, char **argv) {
 
     // ---- Communication ----
     bool trigger = false;
-    bool directions_received = false;
     bool imu_received = false;
     bool motor_state_received = false;
     corgi_msgs::msg::MotorStateStamped motor_state;
@@ -131,7 +129,7 @@ int main(int argc, char **argv) {
     geometry_msgs::msg::Vector3 sim_pos, sim_vel;
 
     std::array<corgi_force::LegFrame, 4> leg_frames;
-    for (int i = 0; i < 4; ++i) leg_frames[i] = corgi_force::leg_frame(i, sim);
+    for (int i = 0; i < 4; ++i) leg_frames[i] = corgi_force::leg_frame(i);
 
     auto imp_cmd_pub = node->create_publisher<corgi_msgs::msg::ImpedanceCmdStamped>("impedance/command", 10);
     auto contact_pub = node->create_publisher<corgi_msgs::msg::ContactStateStamped>(contact_topic, 10);
@@ -172,21 +170,6 @@ int main(int argc, char **argv) {
                 sim_vel_received = true;
             });
     }
-    rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr directions_sub;
-    if (sim) {
-        // Joint and motor signs of the simulated robot, needed by the leg frames.
-        directions_sub = node->create_subscription<std_msgs::msg::Float64MultiArray>(
-            "motor/directions", rclcpp::QoS(1).transient_local(),
-            [&](const std_msgs::msg::Float64MultiArray::SharedPtr msg) {
-                directions_received = corgi_force::update_directions(msg->data, leg_frames);
-                if (!directions_received) RCLCPP_ERROR(node->get_logger(), "Invalid motor/directions: expected 20 signs (+1 or -1)");
-            });
-        RCLCPP_INFO(node->get_logger(), "Waiting for motor/directions ...");
-        while (rclcpp::ok() && !directions_received) {
-            rclcpp::spin_some(node);
-            rclcpp::sleep_for(std::chrono::milliseconds(100));
-        }
-    }
 
     corgi_msgs::msg::ImpedanceCmdStamped imp_cmd;
     corgi_msgs::msg::ContactStateStamped contact_state;
@@ -224,13 +207,13 @@ int main(int argc, char **argv) {
     std::array<Eigen::Vector3d, 4> stand_pose;
     for (int i = 0; i < 4; ++i) {
         double gait_beta = (i == 1 || i == 2) ? init_eta[2 * i + 1] : -init_eta[2 * i + 1];
-        stand_pose[i] = gait_to_motor(i, leg_frames[i], init_eta[2 * i], gait_beta);
+        stand_pose[i] = gait_to_motor(init_eta[2 * i], gait_beta);
     }
 
     // ---- Stand up from wheel mode ----
     const double weight_per_leg = mpc.m * mpc.gravity / 4.0;
     for (int i = 0; i < 4; ++i) {
-        Eigen::Vector3d wheel_pose = leg_frames[i].motor_angles(Eigen::Vector3d(kWheelTheta, 0.0, 0.0));
+        Eigen::Vector3d wheel_pose = Eigen::Vector3d(kWheelTheta, 0.0, 0.0);
         imp_cmd_modules[i]->theta = wheel_pose.x();
         imp_cmd_modules[i]->beta = wheel_pose.y();
         imp_cmd_modules[i]->gamma = wheel_pose.z();
@@ -293,7 +276,6 @@ int main(int argc, char **argv) {
 
     // ---- MPC loop ----
     RCLCPP_INFO(node->get_logger(), "MPC Controller Starts ...");
-    const Eigen::Matrix3d imu_axes = Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal(); // hardware IMU convention, see body_rotation()
     const int target_loop = static_cast<int>(duration * mpc.freq);
     const int ramp_loop = mpc.freq; // 1 s
     std::array<bool, 4> in_stance = {true, true, true, true};
@@ -334,7 +316,7 @@ int main(int argc, char **argv) {
         std::array<std::array<double, 4>, 2> eta = walk_gait.step();
         std::array<int, 4> swing_phase = walk_gait.get_swing_phase();
         for (int i = 0; i < 4; ++i) {
-            Eigen::Vector3d pose = gait_to_motor(i, leg_frames[i], eta[0][i], eta[1][i]);
+            Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
             imp_cmd_modules[i]->theta = pose.x();
             imp_cmd_modules[i]->beta = pose.y();
             imp_cmd_modules[i]->gamma = pose.z();
@@ -352,9 +334,8 @@ int main(int argc, char **argv) {
         Eigen::Vector3d ang_vel_body = Eigen::Vector3d::Zero();
         if (imu_received) {
             Eigen::Quaterniond q(imu.orientation.w, imu.orientation.x, imu.orientation.y, imu.orientation.z);
-            if (!corgi_force::body_rotation(q, sim, world_from_body)) world_from_body.setIdentity();
+            if (!corgi_force::body_rotation(q, world_from_body)) world_from_body.setIdentity();
             ang_vel_body << imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z;
-            if (!sim) ang_vel_body = imu_axes * ang_vel_body;
         }
         double roll = std::atan2(world_from_body(2, 1), world_from_body(2, 2));
         double pitch = -std::asin(std::max(-1.0, std::min(1.0, world_from_body(2, 0))));
@@ -365,9 +346,9 @@ int main(int argc, char **argv) {
         std::array<Eigen::Vector3d, 4> r;
         for (int i = 0; i < 4; ++i) {
             const corgi_force::LegFrame &frame = leg_frames[i];
-            Eigen::Vector3d model(eta[0][i], (i == 0 || i == 3) ? eta[1][i] : -eta[1][i], 0.0);
+            Eigen::Vector3d model(eta[0][i], -eta[1][i], 0.0);
             if (motor_state_received) {
-                model = frame.model_angles(motor_state_modules[i]->theta, motor_state_modules[i]->beta, motor_state_modules[i]->gamma);
+                model = Eigen::Vector3d(motor_state_modules[i]->theta, motor_state_modules[i]->beta, motor_state_modules[i]->gamma);
             }
             Eigen::Matrix3d world_from_leg = world_from_body * frame.body_from_leg;
             Eigen::Vector3d normal = world_from_leg.transpose() * Eigen::Vector3d::UnitZ();
