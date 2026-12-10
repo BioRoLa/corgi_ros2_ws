@@ -1,6 +1,6 @@
 # corgi_mpc
 
-Convex MPC walking for the ABAD Corgi. `mpc_walk` takes the leg trajectory from
+Convex MPC walking for the ABAD Corgi. `walk_closed` takes the leg trajectory from
 `corgi_walk`'s `WalkGait`, solves a single-rigid-body MPC (OSQP) for the stance
 ground reaction forces, and publishes them as feed-forward forces on
 `/impedance/command`. `corgi_force_control` turns that into motor commands.
@@ -11,13 +11,13 @@ Start the simulator (or the real robot's motor driver) first, then:
 
 ```bash
 # Simulation, Webots ground-truth position and velocity (use this one)
-ros2 launch corgi_mpc mpc_walk.launch.py environment:=sim state_source:=sim_driver
+ros2 launch corgi_mpc walk_closed.launch.py environment:=sim state_source:=sim_driver
 
 # Simulation, legacy odometry (flips over: see Known behaviour)
-ros2 launch corgi_mpc mpc_walk.launch.py environment:=sim
+ros2 launch corgi_mpc walk_closed.launch.py environment:=sim
 
 # Real robot
-ros2 launch corgi_mpc mpc_walk.launch.py environment:=real
+ros2 launch corgi_mpc walk_closed.launch.py environment:=real
 ```
 
 The robot unfolds from wheel mode over 3 s, then waits for the trigger:
@@ -26,16 +26,17 @@ The robot unfolds from wheel mode over 3 s, then waits for the trigger:
 ros2 topic pub -r 20 /trigger corgi_msgs/msg/TriggerStamped "{enable: true}"
 ```
 
-The launch file starts legacy odometry (`corgi_odometry_legacy`,
-`corgi_z_position_legacy`), `force_estimation_node`, `force_control_node` and
-`mpc_walk`; on the real robot also `corgi_imu`'s `imu_node`.
+The launch file starts `force_estimation_node`, `force_control_node` and
+`walk_closed`; with `state_source:=odom_legacy` also legacy odometry
+(`corgi_odometry_legacy`, `corgi_z_position_legacy`), and on the real robot
+also `corgi_imu`'s `imu_node`.
 
 | Argument | Default | Use |
 |---|---|---|
 | `environment` | `sim` | `sim` or `real` |
 | `state_source` | `odom_legacy` | `odom_legacy`, or `sim_driver` (simulation only) |
 | `use_sim_time` | `auto` | follows `environment` |
-| `params_file` | empty | YAML with `mpc_walk` parameters, under `corgi_mpc: ros__parameters:` |
+| `params_file` | empty | YAML with `walk_closed` parameters, under `corgi_mpc: ros__parameters:` |
 
 `state_source:=sim_driver` reads `/tf` (`odom` to `base_link`) and
 `sim/body/velocity` from the corgi_sim driver. The Webots floor is not at
@@ -46,7 +47,7 @@ MPC step while all four feet are down.
 
 `walk_open` sends corgi_walk's `WalkGait` straight to `motor/command` as
 position commands (kp 90, kd 1.75), with no MPC and no force control. Start-up
-and stop match `mpc_walk`: unfold over 3 s, wait for the trigger, 1 s ramp-up,
+and stop match `walk_closed`: unfold over 3 s, wait for the trigger, 1 s ramp-up,
 walk for `duration`, finish the step, then hold the pose.
 
 ```bash
@@ -57,7 +58,7 @@ ros2 launch corgi_mpc walk_open.launch.py environment:=sim
 ros2 launch corgi_mpc walk_open.launch.py environment:=real
 ```
 
-Then trigger it as above. The defaults are the same as `mpc_walk`'s (0.25 m,
+Then trigger it as above. The defaults are the same as `walk_closed`'s (0.25 m,
 0.1 m/s, step length 0.3 m, step height 0.04 m, 20 s), so the two can be
 compared directly; `gait:=h20_v10` gives the dev branch's height and speed.
 
@@ -76,7 +77,7 @@ does not allow at 0.20 m stand height (the gait needs stand height >= 0.145 m
 foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 1.77 m in 20 s (0.087 m/s).
 
-## mpc_walk parameters
+## walk_closed parameters
 
 | Parameter | Default | Use |
 |---|---|---|

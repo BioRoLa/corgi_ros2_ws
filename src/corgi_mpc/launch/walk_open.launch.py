@@ -2,7 +2,7 @@
 """Open-loop walk: corgi_walk's WalkGait as position commands (no MPC).
 
 gait:=hXX_vYY sets the stand height to XX cm and the speed to YY cm/s,
-for example h25_v10 (0.25 m, 0.10 m/s). The defaults match mpc_walk.
+for example h25_v10 (0.25 m, 0.10 m/s). The defaults match walk_closed.
 """
 
 import re

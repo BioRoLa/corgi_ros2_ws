@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Closed-loop MPC walk: mpc_walk with force estimation, force control and odometry."""
+"""Closed-loop MPC walk: walk_closed with force estimation, force control and odometry."""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -36,18 +36,23 @@ def _setup(context):
     if params_file:
         mpc_params.append(params_file)
 
-    actions = [
+    actions = []
+    if state_source == 'odom_legacy':
         # Legacy odometry: body position, velocity and hip height. With
-        # state_source:=sim_driver the controller uses the simulator instead.
-        Node(package='corgi_odometry_legacy', executable='corgi_odometry_legacy',
-             name='corgi_odometry_legacy', output='screen', parameters=params),
-        Node(package='corgi_odometry_legacy', executable='corgi_z_position_legacy',
-             name='corgi_z_position_legacy', output='screen', parameters=params),
+        # state_source:=sim_driver the controller reads the simulator instead,
+        # so these nodes are not started.
+        actions += [
+            Node(package='corgi_odometry_legacy', executable='corgi_odometry_legacy',
+                 name='corgi_odometry_legacy', output='screen', parameters=params),
+            Node(package='corgi_odometry_legacy', executable='corgi_z_position_legacy',
+                 name='corgi_z_position_legacy', output='screen', parameters=params),
+        ]
+    actions += [
         Node(package='corgi_force_estimation', executable='force_estimation_node',
              name='force_estimation_node', output='screen', parameters=params),
         Node(package='corgi_force_control', executable='force_control_node',
              name='force_control_node', output='screen', parameters=params),
-        Node(package='corgi_mpc', executable='mpc_walk', name='corgi_mpc',
+        Node(package='corgi_mpc', executable='walk_closed', name='corgi_mpc',
              output='screen', parameters=mpc_params),
     ]
     if environment == 'real':
@@ -61,7 +66,7 @@ def generate_launch_description():
         ('environment', 'sim', 'sim or real'),
         ('state_source', 'odom_legacy', 'odom_legacy, or sim_driver (Webots ground truth)'),
         ('use_sim_time', 'auto', 'auto (follows environment), true or false'),
-        ('params_file', '', 'optional YAML with mpc_walk parameters (gait, gains, stop)'),
+        ('params_file', '', 'optional YAML with walk_closed parameters (gait, gains, stop)'),
     )
     return LaunchDescription([
         *(DeclareLaunchArgument(name, default_value=default, description=description)
