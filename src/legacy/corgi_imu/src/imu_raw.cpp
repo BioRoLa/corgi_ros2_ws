@@ -6,7 +6,8 @@
 // The orientation field is always identity; the ES-EKF estimates its own.
 //
 // The CV7 has one serial port, so this and imu_node cannot run together. The
-// second one to start fails to open it.
+// second one to start fails to open it. To run the odometry beside a gait, run
+// imu_node with publish_raw:=true instead of this node.
 #include "rclcpp/rclcpp.hpp"
 #include "corgi_msgs/msg/imu_stamped.hpp"
 #include "corgi_msgs/msg/headers.hpp"
@@ -45,7 +46,9 @@ int main(int argc, char **argv)
         imu = std::make_unique<CV7_RAW>(port, 921600, 1000);
     } catch (const std::exception& e) {
         RCLCPP_FATAL(node->get_logger(),
-            "%s (%s). Is imu_node running? The panel starts it; press Stop IMU first. "
+            "%s (%s). Is imu_node running? The panel starts it. Either press Stop IMU, or "
+            "restart imu_node with publish_raw:=true and do not start this node "
+            "(corgi_odom_real.launch.py start_imu_raw_node:=false). "
             "Otherwise check the port's permissions (sudo chmod 777 %s).",
             e.what(), port.c_str(), port.c_str());
         return 1;
