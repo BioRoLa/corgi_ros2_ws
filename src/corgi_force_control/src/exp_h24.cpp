@@ -51,7 +51,7 @@ ImpedanceCmdPublisherNode::ImpedanceCmdPublisherNode()
     : Node("exp_h24"),
     sim_(false),
     trigger_(false),
-    mg_(29.6 * 9.81),
+    mg_(31.04 * 9.81),  // robot mass, sim and hardware: CorgiRobotABAD.proto (corgi_sim 8c3f5c4)
     s_(0.0),
     h_(0.0),
     b_value_(0.0),
@@ -60,8 +60,6 @@ ImpedanceCmdPublisherNode::ImpedanceCmdPublisherNode()
     RCLCPP_INFO(this->get_logger(), "Impedance Command Publisher Starts");
 
     this->get_parameter_or("use_sim_time", sim_, false);
-    // The Webots robot weighs 23.05 kg (plates read 226 N); hardware is 29.6 kg.
-    mg_ = (sim_ ? 23.05 : 29.6) * 9.81;
     kinematics_ = std::make_unique<KinematicsHelper>(sim_);
 
     if (sim_) {

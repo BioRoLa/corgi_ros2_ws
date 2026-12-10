@@ -23,7 +23,7 @@ class ModelPredictiveController {
         int N = 10;  // horizon; N-1 inputs are optimised
 
         // Rigid body. Inertia is the body-frame diagonal about the CoM.
-        double m = 23.05;
+        double m = 31.04;
         double gravity = 9.81;
         Eigen::Vector3d inertia;
         // CoM position in the body frame of corgi_utils/robot_params.hpp
