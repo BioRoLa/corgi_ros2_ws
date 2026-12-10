@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
+#include <functional>
 #include "math.h"
 
 using namespace mip;  
@@ -148,15 +149,26 @@ class CV7_AHRS {
                 throw std::runtime_error("ERROR: Sensor sample rate exceeds the CV7 base rate!");
 
             const uint16_t sensor_decimation = sensor_base_rate / sensor_sample_rate;
-            std::array<DescriptorRate, 1> sensor_descriptors = {{
+            std::vector<DescriptorRate> sensor_descriptors = {
                 { data_sensor::DATA_COMP_QUATERNION, sensor_decimation },
-            }};
+            };
+            // Raw stream for set_raw_callback(), accel before gyro: on_scaled_gyro()
+            // completes the pair. This is about 28 kB/s more on the UART.
+            if (raw_callback) {
+                sensor_descriptors.push_back({ data_sensor::DATA_ACCEL_SCALED, sensor_decimation });
+                sensor_descriptors.push_back({ data_sensor::DATA_GYRO_SCALED,  sensor_decimation });
+            }
 
             if(commands_3dm::writeMessageFormat(*device, data_sensor::DESCRIPTOR_SET, sensor_descriptors.size(), sensor_descriptors.data()) != CmdResult::ACK_OK)
                 throw std::runtime_error("ERROR: Could not set sensor message format!");
 
-            float sensor_to_vehicle_transformation_euler[3] = {M_PI, 0, 0};
-            if(commands_3dm::writeSensor2VehicleTransformEuler(*device, sensor_to_vehicle_transformation_euler[0], sensor_to_vehicle_transformation_euler[1], sensor_to_vehicle_transformation_euler[2]) != CmdResult::ACK_OK)
+            // Identity sensor-to-vehicle transform: every output below is in the
+            // printed sensor frame (FRD), and the quaternion is sensor -> NED.
+            // The mount and the ROS frame are applied by the node (mount.hpp).
+            // Written every start so a transform saved in the device cannot
+            // leak in. Until 2026-12-01 this wrote roll = pi, which MicroStrain
+            // applies to some outputs and not others, and the host undid it.
+            if(commands_3dm::writeSensor2VehicleTransformEuler(*device, 0.0f, 0.0f, 0.0f) != CmdResult::ACK_OK)
                 throw std::runtime_error("ERROR: Could not set sensor-to-vehicle transformation!");
             
             uint16_t filter_base_rate;
@@ -188,9 +200,13 @@ class CV7_AHRS {
             device->registerExtractor(sensor_data_handlers[2], &raw_accel);
             device->registerExtractor(sensor_data_handlers[3], &g);
 
+            DispatchHandler raw_data_handlers[2];
+            if (raw_callback) {
+                device->registerDataCallback<data_sensor::ScaledAccel, CV7_AHRS, &CV7_AHRS::on_scaled_accel>(raw_data_handlers[0], this);
+                device->registerDataCallback<data_sensor::ScaledGyro,  CV7_AHRS, &CV7_AHRS::on_scaled_gyro>(raw_data_handlers[1], this);
+            }
+
             // bool filter_state_ahrs = false;
-            Eigen::Matrix3f rot;
-            rot << 1, 0, 0, 0, -1, 0, 0, 0, -1;
             
             while(running) {
                 device->update();
@@ -200,8 +216,11 @@ class CV7_AHRS {
                 // }
                 std::lock_guard<std::mutex> lock(_imu_mutex);
                 attitude = Eigen::Quaternionf(raw_attitude.q[0], raw_attitude.q[1], raw_attitude.q[2], raw_attitude.q[3]);
-                acceleration = rot * (Eigen::Vector3f(raw_accel.accel) - attitude.toRotationMatrix().transpose() * Eigen::Vector3f(g.gravity));
-                twist = rot * (Eigen::Vector3f(raw_gyro.gyro)) - twist_bias;
+                // Sensor frame. Comp accel is the specific force (-g at rest)
+                // and the gravity vector is +g in the same frame, so their sum
+                // is the gravity-free acceleration.
+                acceleration = Eigen::Vector3f(raw_accel.accel) + Eigen::Vector3f(g.gravity);
+                twist = Eigen::Vector3f(raw_gyro.gyro) - twist_bias;
             }
         }
 
@@ -229,7 +248,27 @@ class CV7_AHRS {
             running = false;
         }
 
+        // Scaled accel [m/s^2, gravity kept] and gyro [rad/s] in the sensor
+        // frame, once per sample at the sensor rate, on the device thread.
+        using RawCallback = std::function<void(const Eigen::Vector3f&, const Eigen::Vector3f&)>;
+
+        // Call before start(). Adds the raw fields to the sensor stream.
+        void set_raw_callback(RawCallback cb) {
+            raw_callback = std::move(cb);
+        }
+
     private:
+        void on_scaled_accel(const data_sensor::ScaledAccel& data, Timestamp /*timestamp*/) {
+            constexpr float G = 9.80665f;  // ScaledAccel is in g
+            raw_scaled_accel = Eigen::Vector3f(data.scaled_accel) * G;
+        }
+
+        void on_scaled_gyro(const data_sensor::ScaledGyro& data, Timestamp /*timestamp*/) {
+            raw_callback(raw_scaled_accel, Eigen::Vector3f(data.scaled_gyro));
+        }
+
+        RawCallback raw_callback;
+        Eigen::Vector3f raw_scaled_accel = Eigen::Vector3f::Zero();
         data_filter::CompAngularRate raw_gyro;
         data_filter::CompAccel raw_accel;
         data_sensor::CompQuaternion raw_attitude;
