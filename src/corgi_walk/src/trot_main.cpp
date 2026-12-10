@@ -121,7 +121,8 @@ int main(int argc, char **argv)
                 std::cout << "Exceed lower bound." << std::endl;
             } // end if
             motor_cmd_modules[i]->theta = eta_list[0][i];
-            motor_cmd_modules[i]->beta = (i == 1 || i == 2) ? eta_list[1][i] : -eta_list[1][i];
+            // The same convention on every leg (CONVENTIONS.md): beta is -TrotGait beta.
+            motor_cmd_modules[i]->beta = -eta_list[1][i];
         }
         motor_pub->publish(motor_cmd);
         // --- Synchronized Sleep ---

@@ -1,10 +1,13 @@
 // Open-loop walking: corgi_walk's WalkGait sent straight to the motors as
 // position commands (no MPC, no force control). The open-loop counterpart of
-// mpc_walk, with the same start-up and stop:
+// walk_closed, with the same start-up and stop:
 //   unfold from wheel mode over 3 s -> hold -> wait for /trigger ->
 //   1 s ramp-up -> walk for `duration` -> finish the step -> hold the pose.
 //
-// Motor command convention as walk_main: beta is negated on modules A and D.
+// Beta goes out as -WalkGait beta on every leg: the sim driver and the robot
+// bridge give all four legs the same convention (CONVENTIONS.md), as walk_closed's
+// gait_to_motor. init_eta stores beta negated for A and D only (walk_main's old
+// convention), so only B and C need flipping.
 
 #include <array>
 #include <algorithm>
@@ -101,14 +104,14 @@ int main(int argc, char **argv) {
         hold(3 * freq);
     }
 
-    // ---- Unfold from wheel mode (init_eta is already in the motor convention) ----
+    // ---- Unfold from wheel mode ----
     RCLCPP_INFO(node->get_logger(), "Transform Starts");
     const int transform_steps = 3 * freq;
     for (int k = 1; k <= transform_steps && rclcpp::ok(); ++k) {
         double ratio = static_cast<double>(k) / transform_steps;
         for (int i = 0; i < 4; ++i) {
             cmds[i]->theta = kWheelTheta + ratio * (init_eta[2 * i] - kWheelTheta);
-            cmds[i]->beta = ratio * init_eta[2 * i + 1];
+            cmds[i]->beta = ratio * ((i == 1 || i == 2) ? -init_eta[2 * i + 1] : init_eta[2 * i + 1]);
         }
         publish();
         sleep_one_period();
@@ -144,7 +147,7 @@ int main(int argc, char **argv) {
         bool all_stance = true;
         for (int i = 0; i < 4; ++i) {
             cmds[i]->theta = eta[0][i];
-            cmds[i]->beta = (i == 1 || i == 2) ? eta[1][i] : -eta[1][i];
+            cmds[i]->beta = -eta[1][i];
             swing_msg.data[i] = swing[i];
             all_stance = all_stance && swing[i] == 0;
         }
