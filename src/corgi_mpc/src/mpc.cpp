@@ -173,6 +173,7 @@ Eigen::VectorXd ModelPredictiveController::step(const Eigen::VectorXd &x, const 
              solver.solveProblem() == OsqpEigen::ErrorExitFlag::NoError &&
              solver.getStatus() == OsqpEigen::Status::Solved;
 
+    last_status = static_cast<int>(solver.getStatus());
     // Keep the previous forces if the solver did not converge, without ever
     // pushing through a foot that has left the ground.
     if (solved) {

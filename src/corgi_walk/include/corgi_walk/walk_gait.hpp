@@ -42,6 +42,32 @@ class WalkGait {
         // A blind stair walk raises it instead of knowing the stair.
         void set_swing_height(double new_value);
         void set_curvature(double new_value);
+
+        // ---- Contact events (optional; timing only until set_contact is called) ----
+        // Measured contact of each leg, called before every step(). From the
+        // first call on, touchdown follows contact (MIT Cheetah 3, Di Carlo et
+        // al. 2018): early contact (after early_contact_ratio of the swing)
+        // ends the swing at once, with the foothold where the foot is; no
+        // contact at the planned touchdown keeps extending the leg
+        // (search_speed, up to search_max_theta) and starts its stance only at
+        // contact. Lift-off stays on the gait's schedule. Forward walking only.
+        void set_contact(const std::array<bool, 4>& contact);
+        // Same, with the measured pose of each leg ({theta}, {beta} in the
+        // gait's convention, as step() returns them): a leg whose stance
+        // starts at a contact event starts it from where the foot really is,
+        // not from its command, which leads (late contact) or trails (early
+        // contact) the real foot.
+        void set_contact(const std::array<bool, 4>& contact, const std::array<std::array<double, 4>, 2>& measured_eta);
+        // 1 if the leg is in stance and touching the ground (the legs the
+        // controller should load): with contact events, a searching leg is 0;
+        // without them, 1 - swing phase.
+        std::array<int, 4> get_stance() const;
+        // 1 while a leg searches for late contact.
+        std::array<int, 4> get_searching() const { return searching; }
+        double early_contact_ratio = 0.5;              // swing fraction before which contact is ignored (lift-off)
+        double search_speed = 0.2;                     // m/s the foot moves down while searching
+        double search_max_theta = 140.0 * M_PI / 180.0;  // leg extension at which the search stops
+        double min_swing_theta = 0.0;                    // swing commands stay above this (rad); 0: no limit
         void set_eta(std::array<std::array<double, 4>, 2> eta_);
         void set_duty(std::array<double, 4> duty_);
         std::array<int, 4> get_step_count();
@@ -108,6 +134,18 @@ class WalkGait {
 
         std::array<double, 4> duty;
         std::array<int, 4> swing_phase = {0, 0, 0, 0};
+        // Contact events
+        bool contact_events = false;
+        std::array<bool, 4> contact = {true, true, true, true};
+        bool measured_valid = false;
+        std::array<std::array<double, 4>, 2> measured = {};
+        // Start leg i's stance at a contact event: pose from the measurement if
+        // there is one, foothold at its contact point.
+        void start_stance_at_contact(int i);
+        std::array<int, 4> early_stance = {0, 0, 0, 0};  // touched down before the planned touchdown
+        std::array<int, 4> searching = {0, 0, 0, 0};     // planned touchdown passed without contact
+        // Foothold (gait frame) at the leg's current contact point, height from the terrain model.
+        std::array<double, 2> contact_foothold(int i);
         std::array<int, 4> step_count  = {0, 0, 0, 0};
         std::array<double, 4> current_step_length = {step_length, step_length, step_length, step_length};
         std::array<double, 4> next_step_length    = {step_length, step_length, step_length, step_length};

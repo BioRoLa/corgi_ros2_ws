@@ -48,6 +48,12 @@ def _setup(context):
             raise ValueError('stair:= needs state_source:=sim_driver')
         mpc_params.append({'stair.riser': int(match.group(1)) / 100.0,
                            'stair.tread': int(match.group(2)) / 100.0})
+    contact = get('contact')
+    if contact not in ('timing', 'sim'):
+        raise ValueError('contact must be timing or sim')
+    if contact == 'sim' and environment != 'sim':
+        raise ValueError('contact:=sim requires environment:=sim')
+    mpc_params.append({'contact_source': contact})
     params_file = get('params_file')
     if params_file:
         mpc_params.append(params_file)
@@ -83,6 +89,7 @@ def generate_launch_description():
         ('state_source', 'odom_legacy', 'odom_legacy, or sim_driver (Webots ground truth)'),
         ('use_sim_time', 'auto', 'auto (follows environment), true or false'),
         ('stair', 'none', 'none, or hXX_dYY to match corgi_sim Corgi_ABAD_stair_hXX_dYY.wbt'),
+        ('contact', 'timing', 'touchdown by timing, or sim: contact events from /sim/leg_contact'),
         ('params_file', '', 'optional YAML with walk_closed parameters (gait, gains, stop)'),
     )
     return LaunchDescription([

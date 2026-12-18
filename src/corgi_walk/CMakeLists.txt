@@ -66,6 +66,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_swing_height test/test_swing_height.cpp)
   target_link_libraries(test_swing_height ${PROJECT_NAME})
+  ament_add_gtest(test_contact_events test/test_contact_events.cpp)
+  target_link_libraries(test_contact_events ${PROJECT_NAME})
 endif()
 
 ament_package()

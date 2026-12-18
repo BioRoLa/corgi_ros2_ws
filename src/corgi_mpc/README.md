@@ -87,6 +87,11 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `step_length` | 0.3 | hip travel per gait cycle (m) |
 | `step_height` | 0.04 | swing height (m), see the corgi_walk README |
 | `swing_height_stair` | `step_height` | swing apex above lift-off (m) for blind stair walking, at most stand height - 0.145; the default leaves the gait unchanged |
+| `contact_source` | `timing` | touchdown by WalkGait's schedule only (as before), or `sim`: contact events from `sim_contact_topic` (launch argument `contact:=sim`) |
+| `sim_contact_topic` | `sim/leg_contact` | simulator ground-truth contact (`corgi_msgs/SimLegContactStamped`) |
+| `contact.early_ratio` | 0.5 | swing fraction before which contact is ignored (lift-off); later contact starts the stance at once |
+| `contact.search_speed` | 0.2 | m/s the foot moves down after a planned touchdown without contact; 0.05 tested in Isaac Sim, 0.1 and 0.2 make the robot fall there |
+| `swing.min_theta` | 20 | deg; swing commands stay above it (the linkage stops at 17, Isaac Sim has no stop) |
 | `duration` | 20.0 | walking time, 1 s ramp-up included (s) |
 | `stance.*`, `swing.*` | k 2000, b 200 | impedance about the gait trajectory, world x / y / z |
 | `state_source` | `odom_legacy` | as above |
@@ -128,6 +133,16 @@ timing that stretches the leg past the foot arc and the robot falls sooner;
 it is off by default. The reference publishes on `mpc/body_reference`
 (x, ground height, z_ref, pitch_ref, z, pitch) and the footholds on
 `walk/footholds` (world x, height per leg).
+
+**Contact events** (`contact:=sim`, simulation). As MIT Cheetah 3's blind
+locomotion: contact after `contact.early_ratio` of a swing starts that leg's
+stance at once, from the measured pose (the foot stays where it touched);
+no contact at the planned touchdown keeps the leg extending at
+`contact.search_speed` and leaves it out of the MPC until contact. Lift-off
+stays on the gait's schedule. `mpc/contact` publishes the stance flags the MPC
+uses and `mpc/solved` whether each solve converged. `walk_closed` does not read
+`contact_topic`: it only publishes all-true flags there for legacy odometry
+before the walk.
 
 **Falls.** Past `fall.max_tilt` the walk stops for good: no gait, no MPC
 forces, zero foot force, legs at their measured pose with the swing gains

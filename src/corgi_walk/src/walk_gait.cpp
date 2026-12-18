@@ -176,9 +176,10 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             duty[i] += 1.0;
         } // end if
         /* Calculate next foothold if entering swing phase */
-        if ((duty[i] > (1 - swing_time)) && swing_phase[i] == 0)
+        if ((duty[i] > (1 - swing_time)) && swing_phase[i] == 0 && !early_stance[i])
         {
             swing_phase[i] = 1;
+            searching[i] = 0; // a leg that never found contact swings again on schedule
             double total_step_length; // step length considering differential
             double swing_hip_move_d;  // hip moving distance during swing phase
             // change to new step length when front leg start to swing
@@ -215,8 +216,16 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             foothold[i][1] = ground(foothold[i][0]);
             const double hip_td_x = next_hip[i][0] + swing_hip_move_d;
             const double hip_above_td = stand_height + hip_ground(hip_td_x) - foothold[i][1];
-            const double apex = (swing_height > 0.0 ? swing_height : step_height)
-                                + std::max(0.0, foothold[i][1] - lift_off_ground);
+            double apex = (swing_height > 0.0 ? swing_height : step_height)
+                          + std::max(0.0, foothold[i][1] - lift_off_ground);
+            // The apex must stay within the leg's reach from where it lifts off:
+            // on a stair under a flat body reference the hip is lower above the
+            // foot than stand_height, and an apex past the reach would fold the
+            // leg against its 17 deg stop (same limit as set_stand_height /
+            // set_swing_height, with the real hip height at lift-off).
+            leg_model.contact_map_3d(theta[i], beta[i], 0.0);
+            const double hip_above_lift_off = -leg_model.contact_p[1];
+            apex = std::min(apex, std::max(0.0, hip_above_lift_off - leg_model.foot_radius - 0.005));
             double touchdown_x = foothold[i][0] - hip_td_x; // contact point ahead of the hip at touchdown
             sp[i].plan(leg_model, {theta[i], beta[i]}, prev_eta[i], touchdown_x, hip_above_td, hip_velocity,
                        legwheel_swing::swing_velocity_scale(stance_beta(stance_travel)),
@@ -224,9 +233,13 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
         }
         else if ((direction == 1) && (duty[i] > 1.0))
         { // entering stance phase when velocirty > 0
+            const bool was_swinging = swing_phase[i] == 1;
             touchdown = true;
             swing_phase[i] = 0;
             duty[i] -= 1.0; // Keep duty in the range [0, 1]
+            early_stance[i] = 0;
+            // Planned touchdown without contact: keep extending until contact.
+            if (contact_events && was_swinging && !contact[i]) searching[i] = 1;
             if (sp[i].getDirection() == direction)
             { // if the leg swing a whole swing phase, instead of swing back.
                 step_count[i] += 1;
@@ -243,11 +256,30 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
                 current_step_length[i] = next_step_length[i];
             } // end if
         } // end if else
+        /* Contact events: early touchdown ends the swing; contact ends a search. */
+        if (contact_events && direction == 1)
+        {
+            if (swing_phase[i] == 1 && contact[i]
+                && (duty[i] - (1 - swing_time)) / swing_time >= early_contact_ratio)
+            {
+                swing_phase[i] = 0;
+                early_stance[i] = 1;
+                touchdown = true;
+                start_stance_at_contact(i);
+            }
+            else if (searching[i] && contact[i])
+            {
+                searching[i] = 0;
+                start_stance_at_contact(i);
+            } // end if else
+        } // end if
         /* Calculate next theta, beta */
         if (swing_phase[i] == 0)
         { // Stance phase
             // Roll on the foot arc with the ABAD joint held at gamma = 0.
-            std::array<double, 3> eta_3d = leg_model.move_3d(theta[i], beta[i], 0.0, {next_hip[i][0] - hip[i][0], 0.0, next_hip[i][1] - hip[i][1]});
+            // A searching leg also moves its foot down (the hip up relative to it).
+            double search_dz = (searching[i] && theta[i] < search_max_theta) ? search_speed / rate : 0.0;
+            std::array<double, 3> eta_3d = leg_model.move_3d(theta[i], beta[i], 0.0, {next_hip[i][0] - hip[i][0], 0.0, next_hip[i][1] - hip[i][1] + search_dz});
             result_eta = {eta_3d[0], eta_3d[1]};
         }
         else
@@ -261,6 +293,9 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
                 swing_phase_ratio = (1.0 - duty[i]) / swing_time;
             } // end if else
             result_eta = sp[i].eta(leg_model, swing_phase_ratio, {theta[i], beta[i]});
+            // Optionally keep the swing off the linkage's 17 deg stop, which the
+            // leg overshoots when commanded right at it (min_swing_theta).
+            result_eta[0] = std::max(result_eta[0], min_swing_theta);
         } // end if else
         prev_eta[i] = {theta[i], beta[i]};
         theta[i] = result_eta[0];
@@ -413,6 +448,48 @@ std::array<double, 4> WalkGait::get_duty()
 {
     return this->duty;
 } // end get_duty
+
+void WalkGait::set_contact(const std::array<bool, 4>& contact_)
+{
+    contact = contact_;
+    contact_events = true;
+} // end set_contact
+
+void WalkGait::set_contact(const std::array<bool, 4>& contact_, const std::array<std::array<double, 4>, 2>& measured_eta)
+{
+    set_contact(contact_);
+    measured = measured_eta;
+    measured_valid = true;
+} // end set_contact
+
+void WalkGait::start_stance_at_contact(int i)
+{
+    if (measured_valid)
+    {
+        theta[i] = measured[0][i];
+        beta[i] = measured[1][i];
+        prev_eta[i] = {theta[i], beta[i]};
+    } // end if
+    foothold[i] = contact_foothold(i);
+} // end start_stance_at_contact
+
+std::array<int, 4> WalkGait::get_stance() const
+{
+    std::array<int, 4> stance;
+    for (int i = 0; i < 4; i++) stance[i] = (swing_phase[i] == 0 && !searching[i]) ? 1 : 0;
+    return stance;
+} // end get_stance
+
+std::array<double, 2> WalkGait::contact_foothold(int i)
+{
+    // theta/beta are the pose of the last step; hip[i] is where the hip was then.
+    // x where the foot is; height from the terrain model (flat: 0), as for a
+    // planned foothold. A measured height would feed the next swing's step-up
+    // term (foothold - lift-off ground) with the leg's tracking error.
+    leg_model.contact_map_3d(theta[i], beta[i], 0.0);
+    const double x = hip[i][0] + leg_model.contact_p[0];
+    return {x, ground(x)};
+} // end contact_foothold
 
 bool WalkGait::if_touchdown()
 {

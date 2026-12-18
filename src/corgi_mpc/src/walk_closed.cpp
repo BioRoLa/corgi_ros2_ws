@@ -18,11 +18,13 @@
 #include "geometry_msgs/msg/vector3.hpp"
 #include "std_msgs/msg/float64.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "corgi_msgs/msg/impedance_cmd_stamped.hpp"
 #include "corgi_msgs/msg/trigger_stamped.hpp"
 #include "corgi_msgs/msg/motor_state_stamped.hpp"
 #include "corgi_msgs/msg/contact_state_stamped.hpp"
 #include "corgi_msgs/msg/imu_stamped.hpp"
+#include "corgi_msgs/msg/sim_leg_contact_stamped.hpp"
 #include "tf2_msgs/msg/tf_message.hpp"
 
 #include "corgi_utils/leg_model.hpp"
@@ -119,6 +121,24 @@ int main(int argc, char **argv) {
         RCLCPP_ERROR(node->get_logger(), "state_source must be odom_legacy or sim_driver");
         return 1;
     }
+    // Touchdown and lift-off: timing (WalkGait's schedule only, as before) or
+    // contact events from sim (sim_contact_topic, the simulator's ground truth).
+    const std::string contact_source    = node->declare_parameter<std::string>("contact_source", "timing");
+    const std::string sim_contact_topic = node->declare_parameter<std::string>("sim_contact_topic", "sim/leg_contact");
+    if (contact_source != "timing" && contact_source != "sim") {
+        RCLCPP_ERROR(node->get_logger(), "contact_source must be timing or sim");
+        return 1;
+    }
+    if (contact_source == "sim" && !sim) {
+        RCLCPP_ERROR(node->get_logger(), "contact_source:=sim needs use_sim_time:=true");
+        return 1;
+    }
+    const bool contact_events = contact_source != "timing";
+    // Contact-event tuning (WalkGait): contact before this swing fraction is
+    // ignored (lift-off); foot speed down while searching for late contact.
+    const double contact_early_ratio  = node->declare_parameter<double>("contact.early_ratio", 0.5);
+    const double contact_search_speed = node->declare_parameter<double>("contact.search_speed", 0.2);
+    RCLCPP_INFO(node->get_logger(), "Contact source: %s", contact_source.c_str());
 
     if (stair.active()) {
         if (state_source != "sim_driver") {
@@ -208,6 +228,24 @@ int main(int argc, char **argv) {
             });
     }
 
+    // Measured contact per leg (contact_source != timing)
+    std::array<bool, 4> leg_contact = {false, false, false, false};
+    bool leg_contact_received = false;
+    rclcpp::Subscription<corgi_msgs::msg::SimLegContactStamped>::SharedPtr sim_contact_sub;
+    if (contact_source == "sim") {
+        sim_contact_sub = node->create_subscription<corgi_msgs::msg::SimLegContactStamped>(
+            sim_contact_topic, 10, [&](const corgi_msgs::msg::SimLegContactStamped::SharedPtr msg) {
+                leg_contact = {msg->module_a.contact, msg->module_b.contact, msg->module_c.contact, msg->module_d.contact};
+                leg_contact_received = true;
+            });
+    }
+    // Stance flags the MPC uses, every control step (for logging).
+    auto stance_pub = node->create_publisher<corgi_msgs::msg::ContactStateStamped>("mpc/contact", 10);
+    // Whether the MPC solved this step (false: the previous forces were held).
+    auto solved_pub = node->create_publisher<std_msgs::msg::Bool>("mpc/solved", 10);
+    int unsolved_count = 0;
+    corgi_msgs::msg::ContactStateStamped stance_msg;
+
     corgi_msgs::msg::ImpedanceCmdStamped imp_cmd;
     corgi_msgs::msg::ContactStateStamped contact_state;
     std::array<corgi_msgs::msg::ImpedanceCmd *, 4> imp_cmd_modules = {
@@ -238,6 +276,11 @@ int main(int argc, char **argv) {
     walk_gait.set_stand_height(stand_height);
     walk_gait.set_step_height(step_height);
     walk_gait.set_swing_height(swing_height_stair);
+    walk_gait.early_contact_ratio = contact_early_ratio;
+    walk_gait.search_speed = contact_search_speed;
+    // Swing commands stay this far off the linkage's 17 deg stop (flat walking
+    // stays above 20 deg anyway; a stair can ask for more fold than exists).
+    walk_gait.min_swing_theta = node->declare_parameter<double>("swing.min_theta", 20.0) * M_PI / 180.0;
     RCLCPP_INFO(node->get_logger(), "Swing apex %.3f m (step_height %.3f m)", swing_height_stair, step_height);
     walk_gait.set_step_length(step_length);
     walk_gait.set_velocity(0.0);
@@ -362,22 +405,49 @@ int main(int argc, char **argv) {
         }
         walk_gait.set_velocity(target_vel);
 
-        // Leg trajectory and stance / swing switching
+        // Leg trajectory and stance / swing switching. With contact events
+        // the gait gets the measured contact first: early contact ends a swing
+        // at once, a leg still in the air at its planned touchdown keeps
+        // extending and is loaded only once it touches.
+        if (contact_events) {
+            if (!leg_contact_received) {
+                RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 1000,
+                                     "No contact on %s yet: touchdown by timing", sim_contact_topic.c_str());
+            } else if (motor_state_received) {
+                // Measured pose in the gait's convention (gait_to_motor's inverse:
+                // motor beta = -gait beta), so a stance that starts at contact
+                // starts where the foot is.
+                std::array<std::array<double, 4>, 2> measured_eta;
+                for (int i = 0; i < 4; ++i) {
+                    measured_eta[0][i] = motor_state_modules[i]->theta;
+                    measured_eta[1][i] = -motor_state_modules[i]->beta;
+                }
+                walk_gait.set_contact(leg_contact, measured_eta);
+            } else {
+                walk_gait.set_contact(leg_contact);
+            }
+        }
         std::array<std::array<double, 4>, 2> eta = walk_gait.step();
-        std::array<int, 4> swing_phase = walk_gait.get_swing_phase();
+        std::array<int, 4> stance_flags = walk_gait.get_stance();
         for (int i = 0; i < 4; ++i) {
             Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
             imp_cmd_modules[i]->theta = pose.x();
             imp_cmd_modules[i]->beta = pose.y();
             imp_cmd_modules[i]->gamma = pose.z();
-            if (swing_phase[i] == 1 && in_stance[i]) {
+            if (stance_flags[i] == 0 && in_stance[i]) {
                 in_stance[i] = false;
                 set_gains(imp_cmd_modules[i], swing);
-            } else if (swing_phase[i] == 0 && !in_stance[i]) {
+            } else if (stance_flags[i] == 1 && !in_stance[i]) {
                 in_stance[i] = true;
                 set_gains(imp_cmd_modules[i], stance);
             }
         }
+        stance_msg.header.stamp = node->now();
+        stance_msg.module_a.contact = in_stance[0];
+        stance_msg.module_b.contact = in_stance[1];
+        stance_msg.module_c.contact = in_stance[2];
+        stance_msg.module_d.contact = in_stance[3];
+        stance_pub->publish(stance_msg);
 
         // Body state in the world frame
         Eigen::Matrix3d world_from_body = Eigen::Matrix3d::Identity();
@@ -508,8 +578,16 @@ int main(int argc, char **argv) {
 
         mpc.update_model(yaw, r);
         Eigen::VectorXd force = mpc.step(x, x_ref, in_stance);
+        {
+            std_msgs::msg::Bool solved_msg;
+            solved_msg.data = mpc.solved;
+            solved_pub->publish(solved_msg);
+        }
         if (!mpc.solved) {
-            RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 1000, "MPC did not converge, holding the previous forces");
+            ++unsolved_count;
+            RCLCPP_DEBUG(node->get_logger(), "MPC not solved (%d so far), stance %d%d%d%d", unsolved_count,
+                         in_stance[0], in_stance[1], in_stance[2], in_stance[3]);
+            RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 1000, "MPC did not converge (OSQP status %d), holding the previous forces", mpc.last_status);
         }
 
         // The MPC gives the ground reaction on the robot; the command is the

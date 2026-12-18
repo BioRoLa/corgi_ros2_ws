@@ -40,6 +40,7 @@ class ModelPredictiveController {
 
         // False when the last step() fell back to the previous solution.
         bool solved = false;
+        int last_status = 0;  // OsqpEigen::Status of the last solve (diagnostics)
 
         ModelPredictiveController();
 

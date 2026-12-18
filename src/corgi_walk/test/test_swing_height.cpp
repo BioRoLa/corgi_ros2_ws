@@ -10,8 +10,10 @@
 namespace {
 
 // Theta and beta of every leg over 6 s of walking at 0.1 m/s, 100 Hz, as walk_closed runs it.
-std::vector<std::array<std::array<double, 4>, 2>> walk(double swing_height, bool set = true) {
+std::vector<std::array<std::array<double, 4>, 2>> walk(double swing_height, bool set = true,
+                                                       double min_swing_theta = -1.0) {
     WalkGait gait(true, 0.0, 100);
+    if (min_swing_theta >= 0.0) gait.min_swing_theta = min_swing_theta;
     gait.stand_height = 0.25;
     gait.step_height = 0.04;
     std::array<double, 8> init = gait.get_init_eta(0.3);
@@ -61,4 +63,10 @@ TEST(SwingHeight, RejectsOutOfReach) {
     EXPECT_THROW(gait.set_swing_height(-0.01), std::runtime_error);
     EXPECT_THROW(gait.set_swing_height(0.11), std::runtime_error);  // > 0.25 - 0.145
     EXPECT_NO_THROW(gait.set_swing_height(0.10));
+}
+
+TEST(SwingHeight, SwingStaysOffTheThetaStop) {
+    const double stop = 20.0 * M_PI / 180.0;
+    EXPECT_LT(min_theta(walk(0.09)), stop);  // default: no limit
+    EXPECT_GE(min_theta(walk(0.09, true, stop)), stop - 1e-12);
 }
