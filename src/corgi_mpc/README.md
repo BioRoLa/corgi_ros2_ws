@@ -86,6 +86,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `velocity` | 0.1 | cruise speed (m/s) |
 | `step_length` | 0.3 | hip travel per gait cycle (m) |
 | `step_height` | 0.04 | swing height (m), see the corgi_walk README |
+| `swing_height_stair` | `step_height` | swing apex above lift-off (m) for blind stair walking, at most stand height - 0.145; the default leaves the gait unchanged |
 | `duration` | 20.0 | walking time, 1 s ramp-up included (s) |
 | `stance.*`, `swing.*` | k 2000, b 200 | impedance about the gait trajectory, world x / y / z |
 | `state_source` | `odom_legacy` | as above |

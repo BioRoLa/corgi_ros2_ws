@@ -69,6 +69,9 @@ int main(int argc, char **argv) {
     const double step_length  = node->declare_parameter<double>("step_length", 0.3);
     const double step_height  = node->declare_parameter<double>("step_height", 0.04);
     const double duration     = node->declare_parameter<double>("duration", 20.0);     // s of walking, ramp-up included
+    // Blind stair walking (MIT Cheetah 3, Di Carlo et al. 2018): a raised swing
+    // apex instead of terrain knowledge. Default step_height: no change.
+    const double swing_height_stair = node->declare_parameter<double>("swing_height_stair", step_height);
     // Known stair ahead along world +x (simulation, state_source:=sim_driver).
     // stair.riser 0 (default) keeps the flat-ground reference.
     StairReference stair;
@@ -234,6 +237,8 @@ int main(int argc, char **argv) {
     walk_gait.initialize(init_eta.data(), step_length);
     walk_gait.set_stand_height(stand_height);
     walk_gait.set_step_height(step_height);
+    walk_gait.set_swing_height(swing_height_stair);
+    RCLCPP_INFO(node->get_logger(), "Swing apex %.3f m (step_height %.3f m)", swing_height_stair, step_height);
     walk_gait.set_step_length(step_length);
     walk_gait.set_velocity(0.0);
     if (stair.active()) {

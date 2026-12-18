@@ -62,4 +62,10 @@ ament_export_dependencies(
 # Subdirectory (executables)
 add_subdirectory(src)
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_swing_height test/test_swing_height.cpp)
+  target_link_libraries(test_swing_height ${PROJECT_NAME})
+endif()
+
 ament_package()

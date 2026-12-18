@@ -1,0 +1,64 @@
+// WalkGait::set_swing_height: the blind-stair swing apex.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <vector>
+
+#include "corgi_walk/walk_gait.hpp"
+
+namespace {
+
+// Theta and beta of every leg over 6 s of walking at 0.1 m/s, 100 Hz, as walk_closed runs it.
+std::vector<std::array<std::array<double, 4>, 2>> walk(double swing_height, bool set = true) {
+    WalkGait gait(true, 0.0, 100);
+    gait.stand_height = 0.25;
+    gait.step_height = 0.04;
+    std::array<double, 8> init = gait.get_init_eta(0.3);
+    gait.initialize(init.data(), 0.3);
+    gait.set_stand_height(0.25);
+    gait.set_step_height(0.04);
+    gait.set_step_length(0.3);
+    if (set) gait.set_swing_height(swing_height);
+    gait.set_velocity(0.1);
+    std::vector<std::array<std::array<double, 4>, 2>> out;
+    for (int k = 0; k < 600; ++k) out.push_back(gait.step());
+    return out;
+}
+
+// Smallest theta any leg reaches: the leg is shortest at the swing apex.
+double min_theta(const std::vector<std::array<std::array<double, 4>, 2>>& traj) {
+    double m = 1e9;
+    for (const auto& eta : traj)
+        for (double t : eta[0]) m = std::min(m, t);
+    return m;
+}
+
+}  // namespace
+
+TEST(SwingHeight, DefaultLeavesTheGaitUnchanged) {
+    const auto unset = walk(0.0, false);
+    const auto zero = walk(0.0);
+    const auto same = walk(0.04);  // walk_closed's default: swing_height_stair = step_height
+    ASSERT_EQ(unset.size(), same.size());
+    for (size_t k = 0; k < unset.size(); ++k)
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 4; ++i) {
+                EXPECT_DOUBLE_EQ(unset[k][j][i], zero[k][j][i]);
+                EXPECT_DOUBLE_EQ(unset[k][j][i], same[k][j][i]);
+            }
+}
+
+TEST(SwingHeight, RaisedApexShortensTheSwingLeg) {
+    const double base = min_theta(walk(0.04));
+    const double raised = min_theta(walk(0.09));
+    EXPECT_LT(raised, base - 0.05);  // rad
+}
+
+TEST(SwingHeight, RejectsOutOfReach) {
+    WalkGait gait(true, 0.0, 100);
+    gait.set_stand_height(0.25);
+    EXPECT_THROW(gait.set_swing_height(-0.01), std::runtime_error);
+    EXPECT_THROW(gait.set_swing_height(0.11), std::runtime_error);  // > 0.25 - 0.145
+    EXPECT_NO_THROW(gait.set_swing_height(0.10));
+}

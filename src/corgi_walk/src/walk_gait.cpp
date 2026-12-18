@@ -215,11 +215,12 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             foothold[i][1] = ground(foothold[i][0]);
             const double hip_td_x = next_hip[i][0] + swing_hip_move_d;
             const double hip_above_td = stand_height + hip_ground(hip_td_x) - foothold[i][1];
-            const double swing_height = step_height + std::max(0.0, foothold[i][1] - lift_off_ground);
+            const double apex = (swing_height > 0.0 ? swing_height : step_height)
+                                + std::max(0.0, foothold[i][1] - lift_off_ground);
             double touchdown_x = foothold[i][0] - hip_td_x; // contact point ahead of the hip at touchdown
             sp[i].plan(leg_model, {theta[i], beta[i]}, prev_eta[i], touchdown_x, hip_above_td, hip_velocity,
                        legwheel_swing::swing_velocity_scale(stance_beta(stance_travel)),
-                       swing_height, swing_duration, 1.0 / rate, direction);
+                       apex, swing_duration, 1.0 / rate, direction);
         }
         else if ((direction == 1) && (duty[i] > 1.0))
         { // entering stance phase when velocirty > 0
@@ -326,6 +327,21 @@ void WalkGait::set_step_height(double new_value)
     } // end if
     step_height = new_value;
 } // end set_step_height
+
+void WalkGait::set_swing_height(double new_value)
+{
+    if (new_value < 0.0)
+    {
+        throw std::runtime_error("Swing height should not be negative (0 uses step_height).");
+    } // end if
+    // Same reach limit as step_height (set_stand_height): the foot arc centre
+    // must stay below the hip at the apex.
+    if (new_value > 0.0 && stand_height < leg_model.foot_radius + new_value)
+    {
+        throw std::runtime_error("Swing height should be at most stand_height - foot_radius (0.145).");
+    } // end if
+    swing_height = new_value;
+} // end set_swing_height
 
 void WalkGait::set_curvature(double new_value)
 {

@@ -37,6 +37,10 @@ class WalkGait {
         void set_stand_height(double new_value);
         void set_step_length(double new_value);
         void set_step_height(double new_value);
+        // Swing apex above lift-off (m), in place of step_height in the swing
+        // only; 0 (default) uses step_height. Terrain step-ups still add to it.
+        // A blind stair walk raises it instead of knowing the stair.
+        void set_swing_height(double new_value);
         void set_curvature(double new_value);
         void set_eta(std::array<std::array<double, 4>, 2> eta_);
         void set_duty(std::array<double, 4> duty_);
@@ -75,6 +79,7 @@ class WalkGait {
         double stand_height = 0.25;
         double step_length  = 0.3;
         double step_height  = 0.04;
+        double swing_height = 0.0;  // 0: step_height (see set_swing_height)
 
     private:
         LegModel leg_model;
