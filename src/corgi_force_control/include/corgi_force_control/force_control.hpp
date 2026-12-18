@@ -42,8 +42,7 @@ private:
                       corgi_msgs::msg::MotorState* motor_state_, 
                       corgi_msgs::msg::ForceState* force_state_, 
                       corgi_msgs::msg::MotorCmd* motor_cmd_, 
-                      const Eigen::Matrix3d& world_from_leg,
-                      const corgi_force::LegFrame& frame);
+                      const Eigen::Matrix3d& world_from_leg);
     
     void position_control(corgi_msgs::msg::ImpedanceCmd* imp_cmd_, 
                          corgi_msgs::msg::MotorCmd* motor_cmd_);
@@ -68,8 +67,6 @@ private:
     rclcpp::Publisher<corgi_msgs::msg::MotorCmdStamped>::SharedPtr motor_cmd_pub_;
     
     std::array<corgi_force::LegFrame, 4> leg_frames_;
-    rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr directions_sub_;
-    bool directions_received_ = false;
     bool imu_received_ = false;
     bool imp_cmd_received_ = false;
     // Legs past the workspace guard run joint PD instead of impedance (see timer_cb).

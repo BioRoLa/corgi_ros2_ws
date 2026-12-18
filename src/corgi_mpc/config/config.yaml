@@ -12,7 +12,7 @@ Q_diagonal: [
 
 R_weight: 1.0e-8     # weight on every force component
 
-mass: 23.05          # kg
+mass: 31.04          # kg, CorgiRobotABAD.proto (corgi_sim 8c3f5c4), sim and hardware
 # inertia_diagonal: [0.275, 0.962, 1.163]   # kg m^2, body frame; default is a uniform box
 # com_offset: [0.0, 0.0, 0.057166]          # CoM in the body frame of robot_params.hpp
 

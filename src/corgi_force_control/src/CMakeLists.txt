@@ -50,6 +50,16 @@ target_link_libraries(exp_sim_stay_node
   corgi_force_estimation::corgi_force_estimation
 )
 
+# G-SLIP pronk controller node
+add_executable(gslip_pronk_node gslip_pronk.cpp)
+ament_target_dependencies(gslip_pronk_node
+  rclcpp
+  corgi_msgs
+  ament_index_cpp
+  nav_msgs
+  Eigen3
+)
+
 # Install
 install(TARGETS
   force_control_node
@@ -60,5 +70,6 @@ install(TARGETS
   exp_h21_fx_node
   exp_h21_fy_node
   exp_sim_stay_node
+  gslip_pronk_node
   DESTINATION lib/${PROJECT_NAME}
 )

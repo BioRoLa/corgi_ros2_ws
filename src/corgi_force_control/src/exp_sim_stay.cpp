@@ -56,10 +56,15 @@ ExpSimStayNode::ExpSimStayNode()
       trigger_(false),
       sim_(false),
       exp_case_(2),
-      mg_(-19.5 * 9.81),
-      f_init_(mg_ / 4.0)
+      mg_(0.0),
+      f_init_(0.0)
 {
     RCLCPP_INFO(this->get_logger(), "Simulation Stay Experiment Starts");
+
+    // 30.00 kg is the ABAD robot on scales (see exp_h24); 19.5 was pre-ABAD.
+    // Negative: the leg pushes DOWN on the ground (command fz < 0).
+    mg_ = -this->declare_parameter<double>("mass_kg", 30.0) * 9.81;
+    f_init_ = mg_ / 4.0;
 
     this->get_parameter_or("use_sim_time", sim_, false);
     kinematics_ = std::make_unique<KinematicsHelper>(sim_);
@@ -153,12 +158,15 @@ void ExpSimStayNode::initialize_impedance_command() {
         cmd->mx = 0.0;
         cmd->my = 0.0;
         cmd->mz = 0.0;
+        // 3D axes: x fore-aft, y lateral (ABAD), z vertical. This node was
+        // written for the 2D controller, where y was vertical and there was
+        // no lateral axis; ported 2026-10-12 so vertical gets the stiffness.
         cmd->bx = 100.0;
         cmd->by = 100.0;
-        cmd->bz = 0.0;
+        cmd->bz = 100.0;
         cmd->kx = 2000.0;
         cmd->ky = 2000.0;
-        cmd->kz = 0.0;
+        cmd->kz = 2000.0;
     }
 }
 
@@ -186,34 +194,38 @@ void ExpSimStayNode::execute_initialization_phase() {
             imp_cmd_modules_[1]->theta += 23 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[2]->theta += 23 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[3]->theta += 23 / 2000.0 / 180.0 * M_PI;
-            imp_cmd_modules_[0]->beta += 25 / 2000.0 / 180.0 * M_PI;
+            imp_cmd_modules_[0]->beta -= 25 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[1]->beta -= 25 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[2]->beta -= 25 / 2000.0 / 180.0 * M_PI;
-            imp_cmd_modules_[3]->beta += 25 / 2000.0 / 180.0 * M_PI;
+            imp_cmd_modules_[3]->beta -= 25 / 2000.0 / 180.0 * M_PI;
         }
         if (exp_case_ == 2) {
             imp_cmd_modules_[0]->theta += 43 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[1]->theta += 43 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[2]->theta += 43 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[3]->theta += 43 / 2000.0 / 180.0 * M_PI;
-            imp_cmd_modules_[0]->beta += 80 / 2000.0 / 180.0 * M_PI;
+            imp_cmd_modules_[0]->beta -= 80 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[1]->beta -= 80 / 2000.0 / 180.0 * M_PI;
             imp_cmd_modules_[2]->beta -= 80 / 2000.0 / 180.0 * M_PI;
-            imp_cmd_modules_[3]->beta += 80 / 2000.0 / 180.0 * M_PI;
+            imp_cmd_modules_[3]->beta -= 80 / 2000.0 / 180.0 * M_PI;
         }
 
+        // Same beta on all four legs (frame-consistent; was A/D = -B/C, which
+        // canted the left and right pairs opposite ways). sa / sd keep their
+        // old meaning: contact x is odd in beta for the symmetric leg, so the
+        // old A/D value x(b) is -x(-b).
         legmodel.contact_map(motor_state_modules_[0]->theta, motor_state_modules_[0]->beta);
-        sa = legmodel.contact_p[0];
+        sa = -legmodel.contact_p[0];
 
         legmodel.contact_map(motor_state_modules_[3]->theta, motor_state_modules_[3]->beta);
-        sd = legmodel.contact_p[0];
+        sd = -legmodel.contact_p[0];
 
         forces = distribute_forces_(-sa / 2.0, -sd / 2.0, mg_, 0.222, f_init_);
 
         std::cout << forces[0] << ", " << forces[1] << ", " << forces[2] << ", " << forces[3] << std::endl << std::endl;
 
         for (int module_index = 0; module_index < 4; module_index++) {
-            imp_cmd_modules_[module_index]->fy = forces[module_index];
+            imp_cmd_modules_[module_index]->fz = forces[module_index];
         }
 
         imp_cmd_.header.seq = -1;
@@ -291,8 +303,9 @@ void ExpSimStayNode::execute_control_phase() {
         Eigen::Vector3d euler = robot_ang.normalized().toRotationMatrix().eulerAngles(0, 1, 2);
         pitch = euler.y();
 
-        legmodel.contact_map(motor_state_modules_[0]->theta, motor_state_modules_[0]->beta + pitch);
-        sa = legmodel.contact_p[0];
+        // A / D: old x(b + pitch) with b = -beta is -x(beta - pitch)
+        legmodel.contact_map(motor_state_modules_[0]->theta, motor_state_modules_[0]->beta - pitch);
+        sa = -legmodel.contact_p[0];
 
         legmodel.contact_map(motor_state_modules_[1]->theta, motor_state_modules_[1]->beta - pitch);
         sb = legmodel.contact_p[0];
@@ -300,8 +313,8 @@ void ExpSimStayNode::execute_control_phase() {
         legmodel.contact_map(motor_state_modules_[2]->theta, motor_state_modules_[2]->beta - pitch);
         sc = legmodel.contact_p[0];
 
-        legmodel.contact_map(motor_state_modules_[3]->theta, motor_state_modules_[3]->beta + pitch);
-        sd = legmodel.contact_p[0];
+        legmodel.contact_map(motor_state_modules_[3]->theta, motor_state_modules_[3]->beta - pitch);
+        sd = -legmodel.contact_p[0];
 
         std::cout << sa << ", " << sb << ", " << sc << ", " << sd << std::endl << std::endl;
 
@@ -310,7 +323,7 @@ void ExpSimStayNode::execute_control_phase() {
         std::cout << forces[0] << ", " << forces[1] << ", " << forces[2] << ", " << forces[3] << std::endl << std::endl;
 
         for (int module_index = 0; module_index < 4; module_index++) {
-            imp_cmd_modules_[module_index]->fy = forces[module_index];
+            imp_cmd_modules_[module_index]->fz = forces[module_index];
         }
 
         if (loop_count > 2000 && loop_count < 13000) {

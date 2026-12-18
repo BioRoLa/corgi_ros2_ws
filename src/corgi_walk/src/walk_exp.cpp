@@ -199,7 +199,8 @@ int main(int argc, char **argv)
                 eta_list[0][i] = M_PI * 16.9 / 180.0;
             } // end if
             motor_cmd_modules[i]->theta = eta_list[0][i];
-            motor_cmd_modules[i]->beta = (i == 1 || i == 2) ? (eta_list[1][i]) : -(eta_list[1][i]);
+            // The same convention on every leg (CONVENTIONS.md): beta is -WalkGait beta.
+            motor_cmd_modules[i]->beta = -eta_list[1][i];
         } // end for
         motor_pub->publish(motor_cmd);
         auto one_loop_end = std::chrono::high_resolution_clock::now();
