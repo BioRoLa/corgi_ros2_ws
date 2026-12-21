@@ -52,6 +52,30 @@ ros2 run corgi_panel corgi_control_panel
 ros2 run corgi_panel corgi_config_panel
 ```
 
+## Hardware trigger output (Jetson GPIO)
+
+The Control Panel's **Trigger** button publishes `/trigger` on ROS. On the
+Orin it also drives one GPIO pin, so an external instrument (such as the
+Vicon system) can see when a run starts and stops.
+
+| | |
+|---|---|
+| Pin | **11** on the Orin's 40-pin header (physical pin number: `GPIO.setmode(GPIO.BOARD)`) |
+| Ground | any GND pin on the header; pin 9 is the nearest |
+| Polarity | **active-low**: HIGH when the panel opens, LOW while Trigger is on, HIGH again when Trigger is off |
+| Set in | `corgi_ui/gui/control_panel.py` (`self.trigger_pin`) |
+
+Until commit `5636106d` (2026-03-09) this was **pin 16, active-high**. The
+ROS 1 panel in `corgi_ros_ws` and its README still use pin 16, so wiring
+done from that README is on the wrong pin with the opposite polarity.
+
+The pin is only driven if `Jetson.GPIO` imports. It fails to import on a
+machine that isn't a Jetson, and on an Orin where your user is not in the
+`gpio` group. When that happens the panel logs `GPIO support disabled: ...`
+and keeps working, and `/trigger` is still published. On the Orin, the
+`Could not open /dev/mem for pinmux check` warning at import is harmless (see
+the comment at the top of `control_panel.py`).
+
 ## Development Mode
 
 For development without reinstalling after each change:
@@ -75,6 +99,7 @@ source install/setup.bash
 ### Python Packages
 - PyQt5
 - numpy
+- Jetson.GPIO (optional, Orin only: drives the hardware trigger pin)
 
 ### System Requirements
 - ROS 2 (Humble or later)
