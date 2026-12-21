@@ -68,6 +68,20 @@ class WalkGait {
         double search_speed = 0.2;                     // m/s the foot moves down while searching
         double search_max_theta = 140.0 * M_PI / 180.0;  // leg extension at which the search stops
         double min_swing_theta = 0.0;                    // swing commands stay above this (rad); 0: no limit
+        // Swing planning keeps the whole planned swing above swing_reach_theta
+        // (rad; 0: off): a swing that would fold the leg further gets a lower
+        // apex, down to none. The planned swing is checked, not just its apex.
+        double swing_reach_theta = 0.0;
+        // Contact while the measured leg is folded below this (rad; 0: off) does
+        // not start a stance (an edge or riser hit, not a foothold).
+        double contact_min_theta = 0.0;
+        // Apex the last swing of each leg was planned with (m), and how many
+        // swings had their apex lowered to stay above swing_reach_theta.
+        std::array<double, 4> planned_apex = {0, 0, 0, 0};
+        int apex_lowered = 0;
+        int last_lowered_leg = 0;
+        // Smallest theta of leg i's planned swing (rad), sampled.
+        double planned_swing_min_theta(int i);
         void set_eta(std::array<std::array<double, 4>, 2> eta_);
         void set_duty(std::array<double, 4> duty_);
         std::array<int, 4> get_step_count();

@@ -11,9 +11,11 @@ namespace {
 
 // Theta and beta of every leg over 6 s of walking at 0.1 m/s, 100 Hz, as walk_closed runs it.
 std::vector<std::array<std::array<double, 4>, 2>> walk(double swing_height, bool set = true,
-                                                       double min_swing_theta = -1.0) {
+                                                       double min_swing_theta = -1.0, double reach_theta = 0.0,
+                                                       int* lowered = nullptr) {
     WalkGait gait(true, 0.0, 100);
     if (min_swing_theta >= 0.0) gait.min_swing_theta = min_swing_theta;
+    gait.swing_reach_theta = reach_theta;
     gait.stand_height = 0.25;
     gait.step_height = 0.04;
     std::array<double, 8> init = gait.get_init_eta(0.3);
@@ -25,6 +27,7 @@ std::vector<std::array<std::array<double, 4>, 2>> walk(double swing_height, bool
     gait.set_velocity(0.1);
     std::vector<std::array<std::array<double, 4>, 2>> out;
     for (int k = 0; k < 600; ++k) out.push_back(gait.step());
+    if (lowered) *lowered = gait.apex_lowered;
     return out;
 }
 
@@ -69,4 +72,22 @@ TEST(SwingHeight, SwingStaysOffTheThetaStop) {
     const double stop = 20.0 * M_PI / 180.0;
     EXPECT_LT(min_theta(walk(0.09)), stop);  // default: no limit
     EXPECT_GE(min_theta(walk(0.09, true, stop)), stop - 1e-12);
+}
+
+TEST(SwingHeight, ReachLowersAnApexTheLegCannotReach) {
+    const double reach = 20.0 * M_PI / 180.0;
+    // An apex the leg can reach is left alone (flat walking at the default apex).
+    int lowered = -1;
+    const auto plain = walk(0.04);
+    const auto checked = walk(0.04, true, -1.0, reach, &lowered);
+    EXPECT_EQ(lowered, 0);
+    for (size_t k = 0; k < plain.size(); ++k)
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_DOUBLE_EQ(plain[k][j][i], checked[k][j][i]);
+    // A 9 cm apex folds the leg past 20 deg: the planned swing is lowered
+    // instead, and no clamp is needed to stay above it.
+    EXPECT_LT(min_theta(walk(0.09)), reach);
+    const auto lowered_traj = walk(0.09, true, -1.0, reach, &lowered);
+    EXPECT_GT(lowered, 0);
+    EXPECT_GE(min_theta(lowered_traj), reach - 0.2 * M_PI / 180.0);
 }

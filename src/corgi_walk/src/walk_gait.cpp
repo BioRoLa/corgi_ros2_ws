@@ -227,9 +227,39 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             const double hip_above_lift_off = -leg_model.contact_p[1];
             apex = std::min(apex, std::max(0.0, hip_above_lift_off - leg_model.foot_radius - 0.005));
             double touchdown_x = foothold[i][0] - hip_td_x; // contact point ahead of the hip at touchdown
-            sp[i].plan(leg_model, {theta[i], beta[i]}, prev_eta[i], touchdown_x, hip_above_td, hip_velocity,
-                       legwheel_swing::swing_velocity_scale(stance_beta(stance_travel)),
-                       apex, swing_duration, 1.0 / rate, direction);
+            auto plan_swing = [&](double h) {
+                sp[i].plan(leg_model, {theta[i], beta[i]}, prev_eta[i], touchdown_x, hip_above_td, hip_velocity,
+                           legwheel_swing::swing_velocity_scale(stance_beta(stance_travel)),
+                           h, swing_duration, 1.0 / rate, direction);
+            };
+            plan_swing(apex);
+            // Reach: lower the apex until the planned swing stays above
+            // swing_reach_theta. Each plan is an optimisation (~2 ms), so the
+            // apex is found by secant steps between the planned apex and none
+            // (the swing's smallest theta is close to linear in the apex).
+            if (swing_reach_theta > 0.0)
+            {
+                const double min_hi = planned_swing_min_theta(i);
+                if (min_hi < swing_reach_theta)
+                {
+                    double hi = apex, th_hi = min_hi;
+                    plan_swing(0.0);
+                    double lo = 0.0, th_lo = planned_swing_min_theta(i);
+                    apex = 0.0;
+                    for (int k = 0; k < 2 && th_lo >= swing_reach_theta; ++k)
+                    {
+                        const double h = lo + (hi - lo) * (th_lo - swing_reach_theta) / std::max(th_lo - th_hi, 1e-9);
+                        plan_swing(h);
+                        const double th = planned_swing_min_theta(i);
+                        if (th >= swing_reach_theta) { lo = h; th_lo = th; apex = h; break; }
+                        hi = h; th_hi = th;
+                    }
+                    if (apex != lo || apex == 0.0) plan_swing(apex);  // leave the accepted plan in sp[i]
+                    ++apex_lowered;
+                    last_lowered_leg = i;
+                }
+            }
+            planned_apex[i] = apex;
         }
         else if ((direction == 1) && (duty[i] > 1.0))
         { // entering stance phase when velocirty > 0
@@ -259,7 +289,11 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
         /* Contact events: early touchdown ends the swing; contact ends a search. */
         if (contact_events && direction == 1)
         {
-            if (swing_phase[i] == 1 && contact[i]
+            // A leg folded below contact_min_theta has hit an edge or riser,
+            // not a foothold: it keeps swinging (and searching) instead.
+            const double contact_theta = measured_valid ? measured[0][i] : theta[i];
+            const bool folded = contact_min_theta > 0.0 && contact_theta < contact_min_theta;
+            if (swing_phase[i] == 1 && contact[i] && !folded
                 && (duty[i] - (1 - swing_time)) / swing_time >= early_contact_ratio)
             {
                 swing_phase[i] = 0;
@@ -267,7 +301,7 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
                 touchdown = true;
                 start_stance_at_contact(i);
             }
-            else if (searching[i] && contact[i])
+            else if (searching[i] && contact[i] && !folded)
             {
                 searching[i] = 0;
                 start_stance_at_contact(i);
@@ -304,6 +338,19 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
     } // end for
     return {theta, beta};
 } // end step
+
+double WalkGait::planned_swing_min_theta(int i)
+{
+    double min_theta = theta[i];
+    std::array<double, 2> q = {theta[i], beta[i]};
+    constexpr int kSamples = 40;
+    for (int k = 1; k <= kSamples; ++k)
+    {
+        q = sp[i].eta(leg_model, static_cast<double>(k) / kSamples, q);
+        min_theta = std::min(min_theta, q[0]);
+    }
+    return min_theta;
+} // end planned_swing_min_theta
 
 void WalkGait::set_velocity(double new_value)
 {

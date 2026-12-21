@@ -281,6 +281,12 @@ int main(int argc, char **argv) {
     // Swing commands stay this far off the linkage's 17 deg stop (flat walking
     // stays above 20 deg anyway; a stair can ask for more fold than exists).
     walk_gait.min_swing_theta = node->declare_parameter<double>("swing.min_theta", 20.0) * M_PI / 180.0;
+    // Swings are planned to stay above swing.reach_theta: an apex the leg
+    // cannot reach (a stair step-up) is lowered instead of folding the leg
+    // into its stop. Flat walking stays above 20 deg, so it is unchanged.
+    walk_gait.swing_reach_theta = node->declare_parameter<double>("swing.reach_theta", 20.0) * M_PI / 180.0;
+    // Contact on a leg folded below this is an edge hit, not a touchdown.
+    walk_gait.contact_min_theta = node->declare_parameter<double>("contact.min_theta", 25.0) * M_PI / 180.0;
     RCLCPP_INFO(node->get_logger(), "Swing apex %.3f m (step_height %.3f m)", swing_height_stair, step_height);
     walk_gait.set_step_length(step_length);
     walk_gait.set_velocity(0.0);
@@ -427,7 +433,13 @@ int main(int argc, char **argv) {
                 walk_gait.set_contact(leg_contact);
             }
         }
+        const int apex_lowered_before = walk_gait.apex_lowered;
         std::array<std::array<double, 4>, 2> eta = walk_gait.step();
+        if (walk_gait.apex_lowered != apex_lowered_before) {
+            const int leg = walk_gait.last_lowered_leg;
+            RCLCPP_INFO(node->get_logger(), "Swing apex of leg %c lowered to %.3f m to stay above %.0f deg (%d so far)",
+                        'A' + leg, walk_gait.planned_apex[leg], walk_gait.swing_reach_theta * 180.0 / M_PI, walk_gait.apex_lowered);
+        }
         std::array<int, 4> stance_flags = walk_gait.get_stance();
         for (int i = 0; i < 4; ++i) {
             Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
