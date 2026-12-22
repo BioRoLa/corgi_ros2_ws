@@ -190,6 +190,8 @@ int main(int argc, char **argv) {
     auto body_ref_pub = node->create_publisher<std_msgs::msg::Float64MultiArray>("mpc/body_reference", 10);
     // [x, z] of each leg's current foothold in world x (gait terrain), for logging
     auto foothold_pub = node->create_publisher<std_msgs::msg::Float64MultiArray>("walk/footholds", 10);
+    // Measured contact points [x, y, z] per leg (world x, y; z above the start floor), for logging
+    auto foot_pub = node->create_publisher<std_msgs::msg::Float64MultiArray>("mpc/foot_positions", 10);
     auto trigger_sub = node->create_subscription<corgi_msgs::msg::TriggerStamped>(
         "trigger", 10, [&](const corgi_msgs::msg::TriggerStamped::SharedPtr msg) { trigger = msg->enable; });
     auto motor_state_sub = node->create_subscription<corgi_msgs::msg::MotorStateStamped>(
@@ -287,6 +289,9 @@ int main(int argc, char **argv) {
     walk_gait.swing_reach_theta = node->declare_parameter<double>("swing.reach_theta", 20.0) * M_PI / 180.0;
     // Contact on a leg folded below this is an edge hit, not a touchdown.
     walk_gait.contact_min_theta = node->declare_parameter<double>("contact.min_theta", 25.0) * M_PI / 180.0;
+    // Contact this far below and short of a step-up's tread hits the riser or
+    // the floor before it, not a touchdown. Acts only on swings that step up.
+    walk_gait.step_up_margin = node->declare_parameter<double>("contact.step_up_margin", 0.01);
     RCLCPP_INFO(node->get_logger(), "Swing apex %.3f m (step_height %.3f m)", swing_height_stair, step_height);
     walk_gait.set_step_length(step_length);
     walk_gait.set_velocity(0.0);
@@ -379,6 +384,10 @@ int main(int argc, char **argv) {
     double target_vel = 0.0;
     bool reference_set = false;
     bool ground_located = false;
+    // Measured contact points {world x, height above the start floor} from the
+    // last control step, for the gait's step-up contact check.
+    std::array<std::array<double, 2>, 4> measured_feet{};
+    bool measured_feet_valid = false;
     double ground_z = 0.0;
     double yaw_ref = 0.0;
     Eigen::Vector2d pos_ref = Eigen::Vector2d::Zero();
@@ -429,16 +438,22 @@ int main(int argc, char **argv) {
                     measured_eta[1][i] = -motor_state_modules[i]->beta;
                 }
                 walk_gait.set_contact(leg_contact, measured_eta);
+                if (measured_feet_valid) walk_gait.set_measured_feet(measured_feet);
             } else {
                 walk_gait.set_contact(leg_contact);
             }
         }
         const int apex_lowered_before = walk_gait.apex_lowered;
+        const int rejected_before = walk_gait.short_contacts_rejected;
         std::array<std::array<double, 4>, 2> eta = walk_gait.step();
         if (walk_gait.apex_lowered != apex_lowered_before) {
             const int leg = walk_gait.last_lowered_leg;
             RCLCPP_INFO(node->get_logger(), "Swing apex of leg %c lowered to %.3f m to stay above %.0f deg (%d so far)",
                         'A' + leg, walk_gait.planned_apex[leg], walk_gait.swing_reach_theta * 180.0 / M_PI, walk_gait.apex_lowered);
+        }
+        if (walk_gait.short_contacts_rejected != rejected_before) {
+            RCLCPP_INFO(node->get_logger(), "Contact of leg %c short of its step up: not a touchdown (%d so far)",
+                        'A' + walk_gait.last_rejected_leg, walk_gait.short_contacts_rejected);
         }
         std::array<int, 4> stance_flags = walk_gait.get_stance();
         for (int i = 0; i < 4; ++i) {
@@ -586,6 +601,16 @@ int main(int argc, char **argv) {
             std_msgs::msg::Float64MultiArray ref_msg;
             ref_msg.data = {pos.x(), stair.ground(pos.x()), x_ref(5), x_ref(1), pos.z(), pitch};
             body_ref_pub->publish(ref_msg);
+        }
+        {
+            std_msgs::msg::Float64MultiArray foot_msg;
+            for (const auto &ri : r)
+                for (int k = 0; k < 3; ++k) foot_msg.data.push_back(pos(k) + ri(k));
+            foot_pub->publish(foot_msg);
+            if (use_sim_state && ground_located) {
+                for (int i = 0; i < 4; ++i) measured_feet[i] = {pos.x() + r[i].x(), pos.z() + r[i].z()};
+                measured_feet_valid = true;
+            }
         }
 
         mpc.update_model(yaw, r);

@@ -75,6 +75,21 @@ class WalkGait {
         // Contact while the measured leg is folded below this (rad; 0: off) does
         // not start a stance (an edge or riser hit, not a foothold).
         double contact_min_theta = 0.0;
+        // On a swing that steps up (foothold above its lift-off ground), contact
+        // with the foot more than step_up_margin (m; 0: off) below AND short of
+        // the planned foothold does not start a stance: the foot has hit the
+        // riser face or the floor in front of it, not the tread. The foot is
+        // the measured pose's contact point under the gait's hip.
+        double step_up_margin = 0.0;
+        int short_contacts_rejected = 0;
+        int last_rejected_leg = 0;
+        // True if leg i's contact now would be rejected by step_up_margin.
+        bool short_of_step_up(int i);
+        // Measured contact point of each leg, {world x, height above the start
+        // ground}, e.g. from the joint angles and the measured body pose. When
+        // set, step_up_margin compares it with the foothold; otherwise it uses
+        // the measured leg pose under the gait's planned hip (no body pitch).
+        void set_measured_feet(const std::array<std::array<double, 2>, 4>& feet);
         // Apex the last swing of each leg was planned with (m), and how many
         // swings had their apex lowered to stay above swing_reach_theta.
         std::array<double, 4> planned_apex = {0, 0, 0, 0};
@@ -158,6 +173,10 @@ class WalkGait {
         void start_stance_at_contact(int i);
         std::array<int, 4> early_stance = {0, 0, 0, 0};  // touched down before the planned touchdown
         std::array<int, 4> searching = {0, 0, 0, 0};     // planned touchdown passed without contact
+        std::array<std::array<double, 2>, 4> measured_feet{};
+        bool measured_feet_valid = false;
+        std::array<double, 4> step_up = {0, 0, 0, 0};    // foothold minus lift-off ground of the last swing (m)
+        std::array<int, 4> rejected_now = {0, 0, 0, 0};  // contact already counted as rejected this touch
         // Foothold (gait frame) at the leg's current contact point, height from the terrain model.
         std::array<double, 2> contact_foothold(int i);
         std::array<int, 4> step_count  = {0, 0, 0, 0};

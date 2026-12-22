@@ -138,3 +138,120 @@ TEST(ContactEvents, StanceStartsFromTheMeasuredPose) {
     EXPECT_NEAR(last[0][0], measured_theta, 1.0 * M_PI / 180.0);
     EXPECT_EQ(gait.get_stance()[0], 1);
 }
+
+namespace {
+
+// Leg A's first swing steps up onto a 6 cm tread. A contact is reported from
+// `hit` on with the measured pose given by pose(k, last command, lift-off pose).
+struct StepUpRun {
+    std::vector<Sample> s;
+    int lo = -1, rejected = 0;
+    double foothold_z = 0.0;
+};
+StepUpRun step_up_run(double margin, int hit_after_lo,
+                      std::function<std::array<std::array<double, 4>, 2>(const std::array<std::array<double, 4>, 2>&,
+                                                                         const std::array<std::array<double, 4>, 2>&)> pose) {
+    // Leg A's planned foothold on flat ground, to put the riser 5 cm before it.
+    auto ref = run(200);
+    const int lo = first_swing(ref, 0);
+    WalkGait probe = make_gait();
+    for (int k = 0; k <= lo; ++k) probe.step();
+    const double riser = probe.get_footholds()[0][0] - 0.05;
+
+    WalkGait gait = make_gait();
+    gait.set_terrain([riser](double x) { return x >= riser ? 0.06 : 0.0; }, [](double) { return 0.0; },
+                     {{riser, 0.06}});
+    gait.step_up_margin = margin;
+    StepUpRun out;
+    out.lo = lo;
+    std::array<std::array<double, 4>, 2> last{}, lift_off{};
+    for (int k = 0; k < 200; ++k) {
+        std::array<bool, 4> c = {true, true, true, true};
+        if (k > lo && k < lo + hit_after_lo) c[0] = false;
+        if (k == 0) gait.set_contact(c); else gait.set_contact(c, pose(last, lift_off));
+        last = gait.step();
+        if (k == lo) { lift_off = last; out.foothold_z = gait.get_footholds()[0][1]; }
+        out.s.push_back({gait.get_swing_phase(), gait.get_stance(), gait.get_searching(), gait.get_duty(), last[0]});
+    }
+    out.rejected = gait.short_contacts_rejected;
+    return out;
+}
+
+// The foot still where it lifted off: on the floor, short of the tread (a riser hit).
+std::array<std::array<double, 4>, 2> at_lift_off(const std::array<std::array<double, 4>, 2>& last,
+                                                 const std::array<std::array<double, 4>, 2>& lift_off) {
+    auto m = last;
+    m[0][0] = lift_off[0][0];
+    m[1][0] = lift_off[1][0];
+    return m;
+}
+std::array<std::array<double, 4>, 2> as_commanded(const std::array<std::array<double, 4>, 2>& last,
+                                                  const std::array<std::array<double, 4>, 2>&) {
+    return last;
+}
+
+}  // namespace
+
+TEST(ContactEvents, ContactShortOfAStepUpIsNotATouchdown) {
+    auto r = step_up_run(0.02, 42, at_lift_off);  // contact from 0.7 of the swing on
+    ASSERT_NEAR(r.foothold_z, 0.06, 1e-9) << "test setup: leg A should step up";
+    const int hit = r.lo + 42;
+    for (int k = hit; k < hit + 50; ++k) EXPECT_EQ(r.s[k].stance[0], 0) << "step " << k;
+    EXPECT_EQ(r.s[r.lo + 70].searching[0], 1);  // planned touchdown passed: searching
+    EXPECT_GE(r.rejected, 1);
+}
+
+TEST(ContactEvents, ContactOnTheTreadStartsTheStance) {
+    auto r = step_up_run(0.02, 57, as_commanded);  // foot where commanded, near the end of the swing
+    const int hit = r.lo + 57;
+    EXPECT_EQ(r.s[hit].stance[0], 1);
+    EXPECT_EQ(r.rejected, 0);
+}
+
+TEST(ContactEvents, StepUpMarginOffKeepsTheOldTouchdown) {
+    auto r = step_up_run(0.0, 42, at_lift_off);
+    EXPECT_EQ(r.s[r.lo + 42].stance[0], 1);
+    EXPECT_EQ(r.rejected, 0);
+}
+
+TEST(ContactEvents, StepUpMarginLeavesFlatWalkingUnchanged) {
+    auto contact = [](int, WalkGait& g) {
+        g.step_up_margin = 0.02;
+        return std::array<bool, 4>{true, true, true, true};
+    };
+    auto plain = [](int, WalkGait&) { return std::array<bool, 4>{true, true, true, true}; };
+    auto a = run(200, contact), b = run(200, plain);  // always-on contact holds up for 200 steps (as ContactAtLiftOffIsIgnored)
+    for (int k = 0; k < 200; ++k)
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(a[k].stance[i], b[k].stance[i]);
+            EXPECT_DOUBLE_EQ(a[k].theta[i], b[k].theta[i]);
+        }
+}
+
+// With measured feet set, the check uses them instead of the pose under the planned hip.
+TEST(ContactEvents, MeasuredFeetDecideTheStepUpCheck) {
+    auto ref = run(200);
+    const int lo = first_swing(ref, 0);
+    WalkGait probe = make_gait();
+    for (int k = 0; k <= lo; ++k) probe.step();
+    const double riser = probe.get_footholds()[0][0] - 0.05;
+    auto touched = [&](std::array<double, 2> foot_a) {
+        WalkGait gait = make_gait();
+        gait.set_terrain([riser](double x) { return x >= riser ? 0.06 : 0.0; }, [](double) { return 0.0; },
+                         {{riser, 0.06}});
+        gait.step_up_margin = 0.01;
+        const int hit = lo + 42;
+        for (int k = 0; k <= hit; ++k) {
+            std::array<bool, 4> c = {true, true, true, true};
+            if (k > lo && k < hit) c[0] = false;
+            gait.set_contact(c);
+            std::array<std::array<double, 2>, 4> feet{};
+            feet[0] = foot_a;
+            gait.set_measured_feet(feet);
+            gait.step();
+        }
+        return gait.get_stance()[0];
+    };
+    EXPECT_EQ(touched({riser - 0.01, 0.02}), 0);   // against the riser: rejected
+    EXPECT_EQ(touched({riser + 0.05, 0.06}), 1);   // on the tread: touchdown
+}

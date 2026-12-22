@@ -94,6 +94,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `swing.min_theta` | 20 | deg; swing commands stay above it (the linkage stops at 17, Isaac Sim has no stop) |
 | `swing.reach_theta` | 20 | deg; each swing is planned to stay above it: an apex the leg cannot reach (a stair step-up) is lowered, down to none. Flat walking never needs it |
 | `contact.min_theta` | 25 | deg; contact on a leg folded below it (an edge or riser hit) does not start a stance |
+| `contact.step_up_margin` | 0.01 | m; on a swing that steps up, contact with the measured foot (joint angles and body pose) more than this below and short of the planned foothold (the riser face or the floor before it) does not start a stance; 0 off. Flat walking never steps up |
 | `duration` | 20.0 | walking time, 1 s ramp-up included (s) |
 | `stance.*`, `swing.*` | k 2000, b 200 | impedance about the gait trajectory, world x / y / z |
 | `state_source` | `odom_legacy` | as above |
