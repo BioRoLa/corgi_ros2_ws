@@ -125,3 +125,21 @@ TEST(SwingHeight, ApexOnAStairIsAboveTheLiftOffTread) {
     }
     EXPECT_GT(climbing, 10);
 }
+
+// Hips that rise away from the feet (a stair the feet did not get onto) pull the
+// stance legs past their reach: the pose holds instead of turning into NaN.
+TEST(SwingHeight, StanceBeyondReachHoldsInsteadOfNaN) {
+    WalkGait gait(true, 0.0, 100);
+    std::array<double, 8> init = gait.get_init_eta(0.3);
+    gait.initialize(init.data(), 0.3);
+    gait.set_stand_height(0.25);
+    gait.set_step_height(0.04);
+    gait.set_step_length(0.3);
+    gait.set_velocity(0.1);
+    gait.set_terrain([](double) { return 0.0; }, [](double x) { return std::max(0.0, 0.6 * (x - 0.3)); }, {});
+    for (int k = 0; k < 500; ++k) {
+        const auto eta = gait.step();
+        for (int i = 0; i < 4; ++i) ASSERT_TRUE(std::isfinite(eta[0][i]) && std::isfinite(eta[1][i])) << "step " << k;
+    }
+    EXPECT_GT(gait.reach_holds, 0);
+}

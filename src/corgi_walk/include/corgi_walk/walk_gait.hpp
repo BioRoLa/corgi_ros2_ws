@@ -94,6 +94,7 @@ class WalkGait {
         // swings had their apex lowered to stay above swing_reach_theta.
         std::array<double, 4> planned_apex = {0, 0, 0, 0};
         int apex_lowered = 0;
+        int reach_holds = 0;  // stance steps held because the leg could not reach further
         int last_lowered_leg = 0;
         // Smallest theta of leg i's planned swing (rad), sampled.
         double planned_swing_min_theta(int i);
@@ -102,6 +103,9 @@ class WalkGait {
         std::array<int, 4> get_step_count();
         std::array<int, 4> get_swing_phase();
         std::array<double, 4> get_duty();
+        double get_swing_time() const { return swing_time; }  // share of the cycle a leg swings
+        // How far the contact point rolls forward under a foot during a stance (m).
+        double stance_roll() { return 2.0 * leg_model.foot_radius * stance_beta((1.0 - swing_time) * step_length); }
         bool if_touchdown();
         // Standing pose (same layout as init_eta) for the current stand_height
         // and the given step length, with module A the first leg to swing.

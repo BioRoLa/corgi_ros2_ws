@@ -33,6 +33,7 @@
 #include "corgi_walk/walk_gait.hpp"
 
 #include "mpc.hpp"
+#include "corgi_walk/body_sway.hpp"
 #include "stair_reference.hpp"
 
 namespace {
@@ -307,6 +308,21 @@ int main(int argc, char **argv) {
         walk_gait.set_terrain([&stair](double x) { return stair.terrain(x); },
                               [&stair](double x) { return stair.smoothed(x); }, risers);
     }
+    // Shift the body over the feet that stay down before a leg lifts (0: off, the
+    // body goes straight ahead). The legs carry the shift as well as the MPC
+    // reference: their pose springs would otherwise hold the body back.
+    BodySway sway;
+    sway.margin = node->declare_parameter<double>("sway.margin", 0.0);
+    sway.limit = node->declare_parameter<double>("sway.limit", sway.limit);
+    BodySway::Shift shift;
+    const double foot_y = corgi_robot::abad_track / 2.0 + corgi_robot::abad_axis_to_wheel_plane;
+    const std::array<double, 4> leg_side = {1.0, -1.0, -1.0, 1.0}; // left +1, right -1
+    // Leg pose (motor convention, level frame) with the hip moved by dx forward, dy left.
+    auto move_hip = [&](const Eigen::Vector3d &pose, int leg, double dx, double dy) {
+        const auto q = move_hip_over_foot(legmodel, {pose.x(), -pose.y(), pose.z()}, dx, leg_side[leg] * dy,
+                                          legmodel.min_theta, legmodel.max_theta);
+        return Eigen::Vector3d(q[0], -q[1], q[2]);
+    };
     double gait_pitch = 0.0; // body pitch the leg poses are turned by (0 on flat ground)
     if (stair.active() && stair_start_x > 0.0) {
         // Walk the gait (not the robot) up to start_x, to the next moment all
@@ -410,6 +426,7 @@ int main(int argc, char **argv) {
     const int ramp_loop = mpc.freq; // 1 s
     std::array<bool, 4> in_stance = {true, true, true, true};
     double target_vel = 0.0;
+    double gait_offset = 0.0; // world x of the gait's x = 0
     bool reference_set = false;
     bool ground_located = false;
     // Measured contact points {world x, height above the start floor} from the
@@ -464,6 +481,13 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < 4; ++i) {
                     measured_eta[0][i] = motor_state_modules[i]->theta;
                     measured_eta[1][i] = -motor_state_modules[i]->beta - gait_pitch;
+                    if (sway.margin > 0.0) {
+                        // The gait plans without the body shift: take it out.
+                        const Eigen::Vector3d q = move_hip({measured_eta[0][i], -measured_eta[1][i], motor_state_modules[i]->gamma},
+                                                           i, -shift.position[0], -shift.position[1]);
+                        measured_eta[0][i] = q.x();
+                        measured_eta[1][i] = -q.y();
+                    }
                 }
                 walk_gait.set_contact(leg_contact, measured_eta);
                 if (measured_feet_valid) walk_gait.set_measured_feet(measured_feet);
@@ -484,9 +508,38 @@ int main(int argc, char **argv) {
                         'A' + walk_gait.last_rejected_leg, walk_gait.short_contacts_rejected);
         }
         std::array<int, 4> stance_flags = walk_gait.get_stance();
+        if (sway.margin > 0.0 && target_vel > 1e-3) {
+            BodySway::Gait plan;
+            const double world_x = walk_gait.body_x() + gait_offset;
+            const auto footholds = walk_gait.get_footholds();
+            plan.body_x = world_x;
+            plan.velocity = target_vel;
+            plan.step_length = step_length;
+            plan.swing_time = walk_gait.get_swing_time();
+            plan.duty = walk_gait.get_duty();
+            plan.swinging = walk_gait.get_swing_phase();
+            for (int i = 0; i < 4; ++i) {
+                legmodel.contact_map_3d(eta[0][i], eta[1][i], 0.0);
+                plan.contact_x[i] = world_x + (i < 2 ? 0.5 : -0.5) * corgi_robot::wheel_base + legmodel.contact_p[0];
+                plan.foothold_x[i] = footholds[i][0];
+                plan.foot_y[i] = leg_side[i] * foot_y;
+            }
+            plan.roll = walk_gait.stance_roll();
+            shift = sway.step(plan, stand_height, mpc.dt);
+        }
         for (int i = 0; i < 4; ++i) {
             // The gait plans in a level frame; the leg pose is relative to the body.
-            Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i] + gait_pitch);
+            Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
+            if (sway.margin > 0.0) {
+                pose = move_hip(pose, i, shift.position[0], shift.position[1]);
+                if (stance_flags[i] == 0) pose.x() = std::max(pose.x(), walk_gait.min_swing_theta);
+            }
+            pose.y() -= gait_pitch;
+            if (!pose.allFinite()) {
+                // Never command NaN: it takes the simulator (or the motors) down.
+                RCLCPP_ERROR_THROTTLE(node->get_logger(), *node->get_clock(), 1000, "No valid pose for leg %c, holding the last one", 'A' + i);
+                pose << imp_cmd_modules[i]->theta, imp_cmd_modules[i]->beta, imp_cmd_modules[i]->gamma;
+            }
             imp_cmd_modules[i]->theta = pose.x();
             imp_cmd_modules[i]->beta = pose.y();
             imp_cmd_modules[i]->gamma = pose.z();
@@ -611,10 +664,17 @@ int main(int argc, char **argv) {
             Eigen::Vector2d pos_k = pos_ref + (k + 1) * mpc.dt * target_vel * heading;
             const double s_k = pos.x() + (k + 1) * mpc.dt * target_vel * heading.x();
             const double vx_k = target_vel * heading.x();
+            // Body shift over the horizon (its position is not weighted by default,
+            // its velocity is).
+            const double t_k = (k + 1) * mpc.dt;
+            const Eigen::Vector2d left(-heading.y(), heading.x());
+            const Eigen::Vector2d shift_vel = (shift.velocity[0] + shift.acceleration[0] * t_k) * heading
+                                              + (shift.velocity[1] + shift.acceleration[1] * t_k) * left;
+            pos_k += shift.position[0] * heading + shift.position[1] * left + t_k * shift_vel;
             x_ref.segment(k * mpc.n_x, mpc.n_x) << 0.0, stair.pitch(s_k), yaw_ref,
                                                    pos_k.x(), pos_k.y(), stand_height + stair.ground(s_k),
                                                    0.0, stair.pitch_slope(s_k) * vx_k, 0.0,
-                                                   target_vel * heading.x(), target_vel * heading.y(),
+                                                   target_vel * heading.x() + shift_vel.x(), target_vel * heading.y() + shift_vel.y(),
                                                    stair.ground_slope(s_k) * vx_k,
                                                    -mpc.gravity;
         }
@@ -622,7 +682,8 @@ int main(int argc, char **argv) {
         // ground by about 10 %): keep the gait's terrain lookups on the
         // measured body x.
         if (stair.active()) {
-            walk_gait.set_world_offset(pos.x() - walk_gait.body_x());
+            gait_offset = pos.x() - shift.position[0] - walk_gait.body_x();
+            walk_gait.set_world_offset(gait_offset);
             gait_pitch = stair.pitch(pos.x());
         }
         {
@@ -632,7 +693,8 @@ int main(int argc, char **argv) {
         }
         {
             std_msgs::msg::Float64MultiArray ref_msg;
-            ref_msg.data = {pos.x(), stair.ground(pos.x()), x_ref(5), x_ref(1), pos.z(), pitch};
+            ref_msg.data = {pos.x(), stair.ground(pos.x()), x_ref(5), x_ref(1), pos.z(), pitch,
+                            shift.position[0], shift.position[1], sway.zmp_now()[0], sway.zmp_now()[1]};
             body_ref_pub->publish(ref_msg);
         }
         {

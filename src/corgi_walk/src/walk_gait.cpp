@@ -326,6 +326,11 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             double search_dz = (searching[i] && theta[i] < search_max_theta) ? search_speed / rate : 0.0;
             std::array<double, 3> eta_3d = leg_model.move_3d(theta[i], beta[i], 0.0, {next_hip[i][0] - hip[i][0], 0.0, next_hip[i][1] - hip[i][1] + search_dz});
             result_eta = {eta_3d[0], eta_3d[1]};
+            if (!std::isfinite(eta_3d[0]) || !std::isfinite(eta_3d[1]) || eta_3d[0] > leg_model.max_theta || eta_3d[0] < leg_model.min_theta)
+            { // Out of the leg's reach: hold the pose, the foot slips or lifts.
+                result_eta = {theta[i], beta[i]};
+                ++reach_holds;
+            } // end if
         }
         else
         { // Swing phase
