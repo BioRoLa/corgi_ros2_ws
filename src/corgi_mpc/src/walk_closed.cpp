@@ -88,6 +88,9 @@ int main(int argc, char **argv) {
     // before the stance sweep leaves the foot arc.
     const bool stair_edge_footholds = node->declare_parameter<bool>("stair.edge_footholds", false);
     stair.hip_spacing = corgi_robot::wheel_base;
+    // Start standing on the stair with the body near this world x, tilted with
+    // the stair (the simulator must spawn the robot there); 0: on the floor.
+    const double stair_start_x = node->declare_parameter<double>("stair.start_x", 0.0);
     // Fall detection: past this roll or pitch the walk stops for good (no
     // gait, no MPC forces, zero foot force) and the legs go limp.
     const double max_tilt = node->declare_parameter<double>("fall.max_tilt", 45.0) * M_PI / 180.0;
@@ -304,6 +307,31 @@ int main(int argc, char **argv) {
         walk_gait.set_terrain([&stair](double x) { return stair.terrain(x); },
                               [&stair](double x) { return stair.smoothed(x); }, risers);
     }
+    double gait_pitch = 0.0; // body pitch the leg poses are turned by (0 on flat ground)
+    if (stair.active() && stair_start_x > 0.0) {
+        // Walk the gait (not the robot) up to start_x, to the next moment all
+        // four feet are down: that pose is where the robot starts from.
+        walk_gait.set_velocity(velocity);
+        std::array<std::array<double, 4>, 2> eta;
+        bool swinging = true, was_swinging = false;
+        do {
+            was_swinging = swinging;
+            eta = walk_gait.step();
+            const auto swing_phase = walk_gait.get_swing_phase();
+            swinging = swing_phase[0] || swing_phase[1] || swing_phase[2] || swing_phase[3];
+        } while (rclcpp::ok() && !(walk_gait.body_x() >= stair_start_x && was_swinging && !swinging));
+        walk_gait.set_velocity(0.0);
+        gait_pitch = stair.pitch(walk_gait.body_x());
+        for (int i = 0; i < 4; ++i) {
+            init_eta[2 * i] = eta[0][i];
+            const double beta = eta[1][i] + gait_pitch;
+            init_eta[2 * i + 1] = (i == 1 || i == 2) ? beta : -beta;
+        }
+        const auto feet = walk_gait.get_footholds();
+        RCLCPP_INFO(node->get_logger(), "Stair start: mid-hip x %.4f, ground %.4f m, pitch %.2f deg, feet x/z A %.3f/%.2f B %.3f/%.2f C %.3f/%.2f D %.3f/%.2f",
+                    walk_gait.body_x(), stair.ground(walk_gait.body_x()), gait_pitch * 180.0 / M_PI,
+                    feet[0][0], feet[0][1], feet[1][0], feet[1][1], feet[2][0], feet[2][1], feet[3][0], feet[3][1]);
+    }
 
     // Standing pose in motor coordinates (init_eta stores beta negated for A and D)
     std::array<Eigen::Vector3d, 4> stand_pose;
@@ -435,7 +463,7 @@ int main(int argc, char **argv) {
                 std::array<std::array<double, 4>, 2> measured_eta;
                 for (int i = 0; i < 4; ++i) {
                     measured_eta[0][i] = motor_state_modules[i]->theta;
-                    measured_eta[1][i] = -motor_state_modules[i]->beta;
+                    measured_eta[1][i] = -motor_state_modules[i]->beta - gait_pitch;
                 }
                 walk_gait.set_contact(leg_contact, measured_eta);
                 if (measured_feet_valid) walk_gait.set_measured_feet(measured_feet);
@@ -457,7 +485,8 @@ int main(int argc, char **argv) {
         }
         std::array<int, 4> stance_flags = walk_gait.get_stance();
         for (int i = 0; i < 4; ++i) {
-            Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
+            // The gait plans in a level frame; the leg pose is relative to the body.
+            Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i] + gait_pitch);
             imp_cmd_modules[i]->theta = pose.x();
             imp_cmd_modules[i]->beta = pose.y();
             imp_cmd_modules[i]->gamma = pose.z();
@@ -542,8 +571,9 @@ int main(int argc, char **argv) {
                 if (!ground_located) {
                     // The Webots floor is not at z = 0: locate it once, from the
                     // leg kinematics while all four feet are down.
+                    // On a stair each foot is terrain(x) above that floor.
                     double foot_z = 0.0;
-                    for (const auto &ri : r) foot_z += ri.z() / 4.0;
+                    for (const auto &ri : r) foot_z += (ri.z() - stair.terrain(sim_pos.x + ri.x())) / 4.0;
                     ground_z = com_z + foot_z;
                     ground_located = true;
                 }
@@ -591,7 +621,10 @@ int main(int argc, char **argv) {
         // The robot does not track the gait's hip x exactly (it lags on flat
         // ground by about 10 %): keep the gait's terrain lookups on the
         // measured body x.
-        if (stair.active()) walk_gait.set_world_offset(pos.x() - walk_gait.body_x());
+        if (stair.active()) {
+            walk_gait.set_world_offset(pos.x() - walk_gait.body_x());
+            gait_pitch = stair.pitch(pos.x());
+        }
         {
             std_msgs::msg::Float64MultiArray foot_msg;
             for (const auto &f : walk_gait.get_footholds()) { foot_msg.data.push_back(f[0]); foot_msg.data.push_back(f[1]); }
