@@ -361,6 +361,11 @@ int main(int argc, char **argv) {
     }
 
     // ---- Stand up from wheel mode ----
+    // With all swing gains 0, swing legs use force_control's joint position
+    // control, which ignores the foot force: stand up on the stance gains then.
+    const bool swing_position_control = swing.kx == 0.0 && swing.ky == 0.0 && swing.kz == 0.0
+                                        && swing.bx == 0.0 && swing.by == 0.0 && swing.bz == 0.0;
+    const Gains stand_up = swing_position_control ? stance : swing;
     const double weight_per_leg = mpc.m * mpc.gravity / 4.0;
     for (int i = 0; i < 4; ++i) {
         Eigen::Vector3d wheel_pose = Eigen::Vector3d(kWheelTheta, 0.0, 0.0);
@@ -371,7 +376,7 @@ int main(int argc, char **argv) {
         imp_cmd_modules[i]->fx = 0.0;
         imp_cmd_modules[i]->fy = 0.0;
         imp_cmd_modules[i]->fz = -weight_per_leg;
-        set_gains(imp_cmd_modules[i], swing);
+        set_gains(imp_cmd_modules[i], stand_up);
     }
 
     if (!sim) {

@@ -98,7 +98,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `contact.step_up_margin` | 0.01 | m; on a swing that steps up, contact with the measured foot (joint angles and body pose) more than this below and short of the planned foothold (the riser face or the floor before it) does not start a stance; 0 off. Flat walking never steps up |
 | `sway.margin`, `sway.limit` | 0 (off), 0.10 | m; before each lift-off shift the body so the planned ZMP stays this far inside the triangle of the other three feet; largest shift |
 | `duration` | 20.0 | walking time, 1 s ramp-up included (s) |
-| `stance.*`, `swing.*` | k 2000, b 200 | impedance about the gait trajectory, world x / y / z |
+| `stance.*`, `swing.*` | k 2000, b 200 | impedance about the gait trajectory, world x / y / z; all `swing.*` 0: swing legs under force_control's joint position control. The impedance is mapped through the contact point, which a leg in the air does not have: folded and turned back, one motor's kp falls to ~0 |
 | `state_source` | `odom_legacy` | as above |
 | `position_topic`, `velocity_topic`, `height_topic`, `contact_topic` | legacy odometry topics | state inputs for `odom_legacy` |
 | `config_path` | `~/corgi_ws/corgi_ros2_ws/src/corgi_mpc/config/config.yaml` | MPC weights, mass, force limits |
