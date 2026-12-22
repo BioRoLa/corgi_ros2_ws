@@ -180,6 +180,7 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
         {
             swing_phase[i] = 1;
             searching[i] = 0; // a leg that never found contact swings again on schedule
+            const double lift_off_ground = foothold[i][1]; // before the next foothold overwrites it
             double total_step_length; // step length considering differential
             double swing_hip_move_d;  // hip moving distance during swing phase
             // change to new step length when front leg start to swing
@@ -210,7 +211,6 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             double stance_travel = (1 - swing_time) * (step_length + std::abs(diff_step_length));
             // Terrain: keep the touchdown off riser edges, put the foothold on
             // the ground under it, and lift the apex by any step up.
-            const double lift_off_ground = foothold[i][1];
             const double stance_roll = 2.0 * leg_model.foot_radius * stance_beta(stance_travel);
             foothold[i][0] = edge_safe_foothold(foothold[i][0], stance_roll);
             foothold[i][1] = ground(foothold[i][0]);
@@ -235,30 +235,30 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             };
             plan_swing(apex);
             // Reach: lower the apex until the planned swing stays above
-            // swing_reach_theta. Each plan is an optimisation (~2 ms), so the
-            // apex is found by secant steps between the planned apex and none
-            // (the swing's smallest theta is close to linear in the apex).
-            if (swing_reach_theta > 0.0)
+            // swing_reach_theta. Each plan is an optimisation (~2 ms), so only a
+            // few are tried: first the lift that leaves the leg at
+            // swing_reach_theta under the lift-off hip height, then less of it.
+            if (swing_reach_theta > 0.0 && planned_swing_min_theta(i) < swing_reach_theta)
             {
-                const double min_hi = planned_swing_min_theta(i);
-                if (min_hi < swing_reach_theta)
+                leg_model.forward(swing_reach_theta, 0.0);
+                const double shortest = std::hypot(leg_model.O_r[0], leg_model.O_r[1]);
+                const double reachable = std::max(0.0, hip_above_lift_off - leg_model.foot_radius - shortest);
+                const double highest = std::min(apex, reachable);
+                bool within = false;
+                for (double share : {1.0, 0.85, 0.45})
                 {
-                    double hi = apex, th_hi = min_hi;
-                    plan_swing(0.0);
-                    double lo = 0.0, th_lo = planned_swing_min_theta(i);
-                    apex = 0.0;
-                    for (int k = 0; k < 2 && th_lo >= swing_reach_theta; ++k)
-                    {
-                        const double h = lo + (hi - lo) * (th_lo - swing_reach_theta) / std::max(th_lo - th_hi, 1e-9);
-                        plan_swing(h);
-                        const double th = planned_swing_min_theta(i);
-                        if (th >= swing_reach_theta) { lo = h; th_lo = th; apex = h; break; }
-                        hi = h; th_hi = th;
-                    }
-                    if (apex != lo || apex == 0.0) plan_swing(apex);  // leave the accepted plan in sp[i]
-                    ++apex_lowered;
-                    last_lowered_leg = i;
+                    apex = share * highest;
+                    plan_swing(apex);
+                    within = planned_swing_min_theta(i) >= swing_reach_theta;
+                    if (within) break;
                 }
+                if (!within)
+                {
+                    apex = 0.0;
+                    plan_swing(apex);
+                }
+                ++apex_lowered;
+                last_lowered_leg = i;
             }
             planned_apex[i] = apex;
         }

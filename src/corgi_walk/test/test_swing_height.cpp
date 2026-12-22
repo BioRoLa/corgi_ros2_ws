@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <vector>
 
 #include "corgi_walk/walk_gait.hpp"
@@ -90,4 +91,37 @@ TEST(SwingHeight, ReachLowersAnApexTheLegCannotReach) {
     const auto lowered_traj = walk(0.09, true, -1.0, reach, &lowered);
     EXPECT_GT(lowered, 0);
     EXPECT_GE(min_theta(lowered_traj), reach - 0.2 * M_PI / 180.0);
+}
+
+// Climbing a long 6 cm x 30 cm stair: every swing goes up one tread, so the
+// apex is asked for above its own lift-off tread (not above the floor the walk
+// started on), and a lowered apex still clears the riser.
+TEST(SwingHeight, ApexOnAStairIsAboveTheLiftOffTread) {
+    WalkGait gait(true, 0.0, 100);
+    gait.swing_reach_theta = 20.0 * M_PI / 180.0;
+    gait.stand_height = 0.28;
+    gait.step_height = 0.04;
+    std::array<double, 8> init = gait.get_init_eta(0.3);
+    gait.initialize(init.data(), 0.3);
+    gait.set_stand_height(0.28);
+    gait.set_step_height(0.04);
+    gait.set_step_length(0.3);
+    gait.set_velocity(0.1);
+    auto terrain = [](double x) { return x < 1.05 ? 0.0 : 0.06 * (std::floor((x - 1.05) / 0.3) + 1.0); };
+    auto hips = [](double x) { return x < 0.9 ? 0.0 : 0.2 * (x - 0.9); };  // the risers averaged over a tread
+    gait.set_terrain(terrain, hips, {});
+    std::array<int, 4> swing{};
+    int climbing = 0;
+    for (int k = 0; k < 4000; ++k) {
+        gait.step();
+        const auto now = gait.get_swing_phase();
+        for (int i = 0; i < 4; ++i)
+            if (now[i] && !swing[i] && gait.body_x() > 2.0) {
+                ++climbing;
+                EXPECT_LE(gait.planned_apex[i], 0.10 + 1e-9);
+                EXPECT_GT(gait.planned_apex[i], 0.06);
+            }
+        swing = now;
+    }
+    EXPECT_GT(climbing, 10);
 }
