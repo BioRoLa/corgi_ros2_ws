@@ -123,3 +123,38 @@ TEST(MoveHipOverFoot, AlwaysGivesAPoseTheLegHas) {
                     EXPECT_LE(q[0], leg.max_theta + 1e-9);
                 }
 }
+
+// Climbing with the shift, the commanded poses move no faster than without it.
+TEST(MoveHipOverFoot, NoJumpsWhileClimbing) {
+    WalkGait gait(true, 0.0, 100);
+    auto init = gait.get_init_eta(0.3);
+    gait.swing_reach_theta = gait.min_swing_theta = 20.0 * M_PI / 180.0;
+    gait.initialize(init.data(), 0.3);
+    gait.set_stand_height(0.28);
+    gait.set_step_height(0.04);
+    gait.set_step_length(0.3);
+    gait.set_velocity(0.1);
+    gait.set_terrain([](double x) { return x < 1.05 ? 0.0 : 0.06 * (std::floor((x - 1.05) / 0.3) + 1.0); },
+                     [](double x) { return x < 0.9 ? 0.0 : 0.2 * (x - 0.9); }, {});
+    LegModel leg(true);
+    BodySway sway;
+    std::array<double, 4> raw{}, moved{};
+    double raw_step = 0.0, moved_step = 0.0;
+    for (int k = 0; k < 3000; ++k) {
+        const auto eta = gait.step();
+        const double a = 2.0 * M_PI * k / 150.0;  // 4 cm shift, twice per gait cycle
+        for (int i = 0; i < 4; ++i) {
+            const double phase = (gait.get_duty()[i] - 1.0) / gait.get_swing_time() + 1.0;
+            const double w = sway.leg_share(i, gait.get_swing_phase()[i] == 1, phase, 0.01);
+            const auto q = move_hip_over_foot(leg, {eta[0][i], eta[1][i], 0.0}, 0.03 * w * std::cos(a), 0.03 * w * std::sin(a),
+                                              leg.min_theta, leg.max_theta);
+            if (k > 10) {
+                raw_step = std::max(raw_step, std::abs(eta[0][i] - raw[i]));
+                moved_step = std::max(moved_step, std::abs(q[0] - moved[i]));
+            }
+            raw[i] = eta[0][i];
+            moved[i] = q[0];
+        }
+    }
+    EXPECT_LT(moved_step, raw_step + 5.0 * M_PI / 180.0) << "without the shift: " << raw_step;
+}

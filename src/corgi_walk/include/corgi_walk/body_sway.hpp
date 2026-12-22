@@ -100,6 +100,18 @@ class BodySway {
             return out;
         }
 
+        // Share of the shift leg i takes, updated once per control step: all of it on
+        // the ground, none in the middle of a swing. A folded leg has its foot arc
+        // centre next to the hip, where a shift of a few cm means any leg angle.
+        // phase: 0..1 through the swing.
+        double leg_share(int i, bool swinging, double phase, double dt) {
+            const double edge = std::min(phase, 1.0 - phase) / 0.3;  // the first and last 30 %
+            const double goal = swinging ? std::clamp(1.0 - edge, 0.0, 1.0) : 1.0;
+            const double most = dt / 0.1;                            // an early touchdown blends in over 0.1 s
+            share[i] += std::clamp(goal - share[i], -most, most);
+            return share[i];
+        }
+
         // ZMP planned for this instant, from the nominal body centre.
         Point zmp_now() const { return now; }
 
@@ -142,6 +154,7 @@ class BodySway {
     private:
         static constexpr double kStep = 0.01;
         bool started = false;
+        std::array<double, 4> share{1.0, 1.0, 1.0, 1.0};
         Point now{0.0, 0.0}, causal{0.0, 0.0};
 
         static std::array<double, 3> edge(const Point& p, const std::array<Point, 3>& t, int i) {
@@ -195,6 +208,8 @@ inline std::array<double, 3> move_hip_over_foot(LegModel& leg, const std::array<
     const double R = leg.foot_radius;
     auto length = [&](double theta) { leg.forward(theta, 0.0); return std::hypot(leg.O_r[0], leg.O_r[1]); };
     const double l0 = length(q[0]);
+    // Folded with the foot arc centre beside or above the hip: no such foot stands.
+    if (std::abs(q[1]) > 1.3) return q;
     // From the hip: foot arc centre forward x; bottom of the tyre outward y, up z
     // (the bottom stays put sideways when the leg plane tilts, not the centre).
     const double p0 = -l0 * std::cos(q[1]) - R;

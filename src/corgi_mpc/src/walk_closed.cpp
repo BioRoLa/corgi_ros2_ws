@@ -315,6 +315,7 @@ int main(int argc, char **argv) {
     sway.margin = node->declare_parameter<double>("sway.margin", 0.0);
     sway.limit = node->declare_parameter<double>("sway.limit", sway.limit);
     BodySway::Shift shift;
+    std::array<std::array<double, 2>, 4> leg_shift{}; // the part of it each leg pose carries
     const double foot_y = corgi_robot::abad_track / 2.0 + corgi_robot::abad_axis_to_wheel_plane;
     const std::array<double, 4> leg_side = {1.0, -1.0, -1.0, 1.0}; // left +1, right -1
     // Leg pose (motor convention, level frame) with the hip moved by dx forward, dy left.
@@ -484,7 +485,7 @@ int main(int argc, char **argv) {
                     if (sway.margin > 0.0) {
                         // The gait plans without the body shift: take it out.
                         const Eigen::Vector3d q = move_hip({measured_eta[0][i], -measured_eta[1][i], motor_state_modules[i]->gamma},
-                                                           i, -shift.position[0], -shift.position[1]);
+                                                           i, -leg_shift[i][0], -leg_shift[i][1]);
                         measured_eta[0][i] = q.x();
                         measured_eta[1][i] = -q.y();
                     }
@@ -531,7 +532,10 @@ int main(int argc, char **argv) {
             // The gait plans in a level frame; the leg pose is relative to the body.
             Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
             if (sway.margin > 0.0) {
-                pose = move_hip(pose, i, shift.position[0], shift.position[1]);
+                const double phase = (walk_gait.get_duty()[i] - 1.0) / walk_gait.get_swing_time() + 1.0;
+                const double share = sway.leg_share(i, walk_gait.get_swing_phase()[i] == 1, phase, mpc.dt);
+                leg_shift[i] = {share * shift.position[0], share * shift.position[1]};
+                pose = move_hip(pose, i, leg_shift[i][0], leg_shift[i][1]);
                 if (stance_flags[i] == 0) pose.x() = std::max(pose.x(), walk_gait.min_swing_theta);
             }
             pose.y() -= gait_pitch;
