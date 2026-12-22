@@ -261,6 +261,7 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
                 last_lowered_leg = i;
             }
             planned_apex[i] = apex;
+            if (swing_even_speed > 0.0) plan_swing_timing(i);
         }
         else if ((direction == 1) && (duty[i] > 1.0))
         { // entering stance phase when velocirty > 0
@@ -342,6 +343,7 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
             { // direction == -1
                 swing_phase_ratio = (1.0 - duty[i]) / swing_time;
             } // end if else
+            if (swing_even_speed > 0.0 && direction == 1) swing_phase_ratio = swing_fraction(i, swing_phase_ratio);
             result_eta = sp[i].eta(leg_model, swing_phase_ratio, {theta[i], beta[i]});
             // Optionally keep the swing off the linkage's 17 deg stop, which the
             // leg overshoots when commanded right at it (min_swing_theta).
@@ -354,6 +356,52 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
     } // end for
     return {theta, beta};
 } // end step
+
+void WalkGait::plan_swing_timing(int i)
+{
+    // Share of the time each piece of the path gets: its motor travel (the
+    // motors turn beta +- theta) mixed with the planned, even share.
+    std::array<double, kTiming> share;
+    std::array<double, 2> q = {theta[i], beta[i]};
+    double travel = 0.0;
+    for (int k = 0; k < kTiming; ++k)
+    {
+        const std::array<double, 2> next = sp[i].eta(leg_model, static_cast<double>(k + 1) / kTiming, q);
+        share[k] = std::abs(next[0] - q[0]) + std::abs(next[1] - q[1]); // = the faster motor's travel
+        travel += share[k];
+        q = next;
+    }
+    if (!(travel > 1e-6)) travel = 1e-6;
+    for (int k = 0; k < kTiming; ++k)
+    {
+        const double r = (k + 0.5) / kTiming;
+        const double inner = std::clamp(std::min(r, 1.0 - r) / 0.1, 0.0, 1.0); // blend in over the first and last 10 %
+        const double w = std::clamp(swing_even_speed, 0.0, 1.0) * inner;
+        share[k] = (1.0 - w) / kTiming + w * share[k] / travel;
+    }
+    for (int pass = 0; pass < 3; ++pass) // no speed steps
+    {
+        std::array<double, kTiming> s = share;
+        for (int k = 1; k + 1 < kTiming; ++k) share[k] = 0.25 * s[k - 1] + 0.5 * s[k] + 0.25 * s[k + 1];
+    }
+    // Time at each path fraction, inverted to the path fraction at even times.
+    std::array<double, kTiming + 1> time{};
+    for (int k = 0; k < kTiming; ++k) time[k + 1] = time[k] + share[k];
+    int k = 0;
+    for (int n = 0; n <= kTiming; ++n)
+    {
+        const double t = time[kTiming] * n / kTiming;
+        while (k < kTiming - 1 && time[k + 1] < t) ++k;
+        swing_timing[i][n] = std::clamp((k + (t - time[k]) / share[k]) / kTiming, 0.0, 1.0);
+    }
+} // end plan_swing_timing
+
+double WalkGait::swing_fraction(int i, double time) const
+{
+    const double t = std::clamp(time, 0.0, 1.0) * kTiming;
+    const int n = std::min(static_cast<int>(t), kTiming - 1);
+    return swing_timing[i][n] + (swing_timing[i][n + 1] - swing_timing[i][n]) * (t - n);
+} // end swing_fraction
 
 double WalkGait::planned_swing_min_theta(int i)
 {

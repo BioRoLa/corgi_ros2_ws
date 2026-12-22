@@ -91,7 +91,8 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `sim_contact_topic` | `sim/leg_contact` | simulator ground-truth contact (`corgi_msgs/SimLegContactStamped`) |
 | `contact.early_ratio` | 0.5 | swing fraction before which contact is ignored (lift-off); later contact starts the stance at once |
 | `contact.search_speed` | 0.2 | m/s the foot moves down after a planned touchdown without contact; 0.05 tested in Isaac Sim, 0.1 and 0.2 make the robot fall there |
-| `swing.min_theta` | 20 | deg; swing commands stay above it (the linkage stops at 17, Isaac Sim has no stop) |
+| `swing.min_theta` | 20 | deg; swing commands stay above it. The leg's range ends at 17 and it has **no mechanical stop**, on the robot or in Isaac Sim: overshooting damages it |
+| `swing.even_speed` | 0 (off) | 0 to 1; spread the joint motion evenly over the swing, same path and duration. 1 lowers the peak joint speed most |
 | `swing.reach_theta` | 20 | deg; each swing is planned to stay above it: an apex the leg cannot reach (a stair step-up) is lowered, down to none. Flat walking never needs it |
 | `contact.min_theta` | 25 | deg; contact on a leg folded below it (an edge or riser hit) does not start a stance |
 | `contact.step_up_margin` | 0.01 | m; on a swing that steps up, contact with the measured foot (joint angles and body pose) more than this below and short of the planned foothold (the riser face or the floor before it) does not start a stance; 0 off. Flat walking never steps up |

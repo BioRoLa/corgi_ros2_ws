@@ -143,3 +143,44 @@ TEST(SwingHeight, StanceBeyondReachHoldsInsteadOfNaN) {
     }
     EXPECT_GT(gait.reach_holds, 0);
 }
+
+namespace {
+struct Speeds { double peak = 0.0; std::vector<std::array<std::array<double, 4>, 2>> eta; std::vector<std::array<int, 4>> swing; };
+Speeds even_walk(double even_speed) {
+    WalkGait gait(true, 0.0, 100);
+    std::array<double, 8> init = gait.get_init_eta(0.3);
+    gait.initialize(init.data(), 0.3);
+    gait.set_stand_height(0.25);
+    gait.set_step_height(0.04);
+    gait.set_step_length(0.3);
+    gait.set_velocity(0.1);
+    gait.swing_even_speed = even_speed;
+    Speeds out;
+    for (int k = 0; k < 600; ++k) {
+        out.eta.push_back(gait.step());
+        out.swing.push_back(gait.get_swing_phase());
+        if (k > 0)
+            for (int i = 0; i < 4; ++i)
+                out.peak = std::max(out.peak, 100.0 * (std::abs(out.eta[k][0][i] - out.eta[k - 1][0][i]) + std::abs(out.eta[k][1][i] - out.eta[k - 1][1][i])));
+    }
+    return out;
+}
+}  // namespace
+
+// swing_even_speed: slower motors at the peak, with the same schedule, stance and apex.
+TEST(SwingHeight, EvenSpeedLowersThePeakJointSpeed) {
+    const auto off = even_walk(0.0), on = even_walk(0.7);
+    EXPECT_LT(on.peak, 0.85 * off.peak) << off.peak;
+    double lowest_off = 1e9, lowest_on = 1e9;
+    for (size_t k = 0; k < off.eta.size(); ++k) {
+        EXPECT_EQ(off.swing[k], on.swing[k]);
+        for (int i = 0; i < 4; ++i) {
+            lowest_off = std::min(lowest_off, off.eta[k][0][i]);
+            lowest_on = std::min(lowest_on, on.eta[k][0][i]);
+            if (!off.swing[k][i]) {
+                EXPECT_NEAR(off.eta[k][0][i], on.eta[k][0][i], 0.01) << "step " << k;
+            }
+        }
+    }
+    EXPECT_NEAR(lowest_on, lowest_off, 0.01);
+}

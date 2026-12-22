@@ -72,6 +72,11 @@ class WalkGait {
         // (rad; 0: off): a swing that would fold the leg further gets a lower
         // apex, down to none. The planned swing is checked, not just its apex.
         double swing_reach_theta = 0.0;
+        // Even out the joint speed over the swing: 0 (off) follows the planned
+        // timing, 1 moves the faster motor at one speed all the way. Only the
+        // timing along the planned path changes, not the path or the duration;
+        // the ends keep the planned timing, which matches the ground speed.
+        double swing_even_speed = 0.0;
         // Contact while the measured leg is folded below this (rad; 0: off) does
         // not start a stance (an edge or riser hit, not a foothold).
         double contact_min_theta = 0.0;
@@ -179,6 +184,10 @@ class WalkGait {
         std::array<int, 4> searching = {0, 0, 0, 0};     // planned touchdown passed without contact
         std::array<std::array<double, 2>, 4> measured_feet{};
         bool measured_feet_valid = false;
+        static constexpr int kTiming = 60;
+        std::array<std::array<double, kTiming + 1>, 4> swing_timing{};  // planned swing fraction at even steps of time
+        void plan_swing_timing(int i);
+        double swing_fraction(int i, double time) const;
         std::array<double, 4> step_up = {0, 0, 0, 0};    // foothold minus lift-off ground of the last swing (m)
         std::array<int, 4> rejected_now = {0, 0, 0, 0};  // contact already counted as rejected this touch
         // Foothold (gait frame) at the leg's current contact point, height from the terrain model.

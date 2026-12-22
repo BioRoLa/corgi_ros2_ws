@@ -284,13 +284,16 @@ int main(int argc, char **argv) {
     walk_gait.set_swing_height(swing_height_stair);
     walk_gait.early_contact_ratio = contact_early_ratio;
     walk_gait.search_speed = contact_search_speed;
-    // Swing commands stay this far off the linkage's 17 deg stop (flat walking
+    // Swing commands stay this far off 17 deg, the end of the leg's range; the leg
+    // has no mechanical stop there (flat walking
     // stays above 20 deg anyway; a stair can ask for more fold than exists).
     walk_gait.min_swing_theta = node->declare_parameter<double>("swing.min_theta", 20.0) * M_PI / 180.0;
     // Swings are planned to stay above swing.reach_theta: an apex the leg
     // cannot reach (a stair step-up) is lowered instead of folding the leg
     // into its stop. Flat walking stays above 20 deg, so it is unchanged.
     walk_gait.swing_reach_theta = node->declare_parameter<double>("swing.reach_theta", 20.0) * M_PI / 180.0;
+    // Spread the joint motion evenly over the swing (0: planned timing).
+    walk_gait.swing_even_speed = node->declare_parameter<double>("swing.even_speed", 0.0);
     // Contact on a leg folded below this is an edge hit, not a touchdown.
     walk_gait.contact_min_theta = node->declare_parameter<double>("contact.min_theta", 25.0) * M_PI / 180.0;
     // Contact this far below and short of a step-up's tread hits the riser or
