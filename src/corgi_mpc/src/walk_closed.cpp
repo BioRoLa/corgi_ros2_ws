@@ -324,6 +324,9 @@ int main(int argc, char **argv) {
     // Largest theta commanded while walking (deg), 0: off. There is no mechanical stop.
     const double max_theta_cmd = node->declare_parameter<double>("max_theta", 0.0) * M_PI / 180.0;
     double planned_travel = 0.0, travel_start = 0.0;
+    SwayTracker lateral;
+    lateral.gain = node->declare_parameter<double>("sway.track", 0.0);
+    double body_shift_y = 0.0, body_line_y = 0.0; // measured in the last control step
     BodySway::Shift shift;
     std::array<std::array<double, 2>, 4> leg_shift{}; // the part of it each leg pose carries
     const double foot_y = corgi_robot::abad_track / 2.0 + corgi_robot::abad_axis_to_wheel_plane;
@@ -542,6 +545,7 @@ int main(int argc, char **argv) {
             }
             plan.roll = walk_gait.stance_roll();
             shift = sway.step(plan, stand_height, mpc.dt);
+            if (lateral.gain > 0.0) lateral.step(shift.position[1], body_shift_y, body_line_y, mpc.dt);
         }
         for (int i = 0; i < 4; ++i) {
             // The gait plans in a level frame; the leg pose is relative to the body.
@@ -549,7 +553,9 @@ int main(int argc, char **argv) {
             if (sway.margin > 0.0) {
                 const double phase = (walk_gait.get_duty()[i] - 1.0) / walk_gait.get_swing_time() + 1.0;
                 const double share = sway.leg_share(i, walk_gait.get_swing_phase()[i] == 1, phase, mpc.dt);
-                leg_shift[i] = {share * shift.position[0], share * shift.position[1]};
+                double shift_y = shift.position[1];
+                if (lateral.gain > 0.0 && target_vel > 1e-3) shift_y = lateral.leg(i, stance_flags[i] == 0, mpc.dt);
+                leg_shift[i] = {share * shift.position[0], share * shift_y};
                 pose = move_hip(pose, i, leg_shift[i][0], leg_shift[i][1]);
                 if (stance_flags[i] == 0) pose.x() = std::max(pose.x(), walk_gait.min_swing_theta);
             }
@@ -667,6 +673,23 @@ int main(int argc, char **argv) {
             reference_set = true;
         }
         pos_ref += target_vel * mpc.dt * heading;
+        if (lateral.gain > 0.0) {
+            // CoM offset from the stance feet, and those feet from their tracks.
+            const Eigen::Vector2d left(-heading.y(), heading.x());
+            double body = 0.0, track = 0.0;
+            int down = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (!in_stance[i]) continue;
+                const double foot = left.dot(r[i].head<2>()) - leg_side[i] * foot_y;
+                body -= foot;
+                track += left.dot(pos.head<2>() - pos_ref) + foot;
+                ++down;
+            }
+            if (down > 0) {
+                body_shift_y = body / down;
+                body_line_y = body_shift_y + track / down;
+            }
+        }
 
         Eigen::VectorXd x(mpc.n_x);
         x << roll, pitch, yaw,

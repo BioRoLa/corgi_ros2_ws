@@ -158,3 +158,34 @@ TEST(MoveHipOverFoot, NoJumpsWhileClimbing) {
     }
     EXPECT_LT(moved_step, raw_step + 5.0 * M_PI / 180.0) << "without the shift: " << raw_step;
 }
+
+// A body that follows only 70 % of the commanded shift, on legs that give.
+TEST(SwayTracker, ClosesMostOfTheShortfall) {
+    auto shortfall = [](double gain) {
+        SwayTracker t;
+        t.gain = gain;
+        double body = 0.0, cmd = 0.0;
+        for (int k = 0; k < 300; ++k) {
+            t.step(0.04, body, body, 0.01);
+            cmd = t.leg(0, false, 0.01);
+            body += (0.7 * cmd - body) * 0.2;
+        }
+        return 0.04 - body;
+    };
+    EXPECT_NEAR(shortfall(0.0), 0.012, 1e-4);
+    EXPECT_LT(shortfall(2.0), 0.006);
+    EXPECT_GT(shortfall(2.0), 0.0);
+}
+
+TEST(SwayTracker, ALandingFootAimsForItsTrackWithoutJumps) {
+    SwayTracker t;
+    t.gain = 2.0;
+    double last = 0.0;
+    for (int k = 0; k < 200; ++k) {
+        t.step(0.03, 0.02, 0.015, 0.01);
+        const double now = t.leg(1, k >= 100, 0.01);
+        if (k > 60) EXPECT_LT(std::abs(now - last), 0.002);
+        last = now;
+    }
+    EXPECT_NEAR(last, 0.015, 1e-9);
+}

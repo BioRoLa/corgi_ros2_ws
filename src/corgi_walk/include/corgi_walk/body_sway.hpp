@@ -197,6 +197,37 @@ class BodySway {
         }
 };
 
+// Lateral feedback for the body shift. The legs give under the load, so the body
+// moves less than commanded; and a foot placed by the commanded shift lands off
+// its line by the shortfall, which adds up to a sideways drift.
+class SwayTracker {
+    public:
+        double gain = 0.0;       // extra shift per metre of shortfall; 0: off
+        double limit = 0.04;     // m, largest correction
+        double filter = 0.1;     // s
+        double blend = 0.3;      // s, between the swing and the stance target of a leg
+
+        // planned: shift wanted now. body: measured shift from the stance feet.
+        // line: measured body offset from the line walked along (what a landing
+        // foot needs to come down on its own track). All m, left positive.
+        void step(double planned, double body, double line, double dt) {
+            const double a = std::min(1.0, dt / filter);
+            correction += a * (std::clamp(gain * (planned - body), -limit, limit) - correction);
+            stance_shift = planned + correction;
+            swing_shift = std::clamp(line, planned - limit, planned + limit);
+        }
+        // Lateral shift for leg i's pose, updated once per control step.
+        double leg(int i, bool swinging, double dt) {
+            const double most = dt / blend;
+            weight[i] += std::clamp((swinging ? 0.0 : 1.0) - weight[i], -most, most);
+            return swing_shift + weight[i] * (stance_shift - swing_shift);
+        }
+
+    private:
+        double correction = 0.0, stance_shift = 0.0, swing_shift = 0.0;
+        std::array<double, 4> weight{1.0, 1.0, 1.0, 1.0};
+};
+
 // Leg pose {theta, beta, gamma} (gait convention, +beta swings the foot forward)
 // after the hip moves dx forward and dy outward (away from the body's centreline)
 // over a foot that rolls on its foot arc. Same as LegModel::move_3d for a leg
