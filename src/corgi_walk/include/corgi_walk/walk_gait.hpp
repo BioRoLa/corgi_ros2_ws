@@ -134,6 +134,11 @@ class WalkGait {
         // Offset from gait x to world x; update it from the measured body
         // position, since the robot does not track the gait's hip x exactly.
         void set_world_offset(double offset);
+        // Scale the hip travel of the stance legs, not the gait clock (1: as
+        // planned). A robot that lags its stance legs covers less than a step
+        // length per cycle; this lets it keep up, so the steps stay in phase
+        // with the stair treads.
+        void set_stance_rate(double scale) { stance_rate = scale; }
         // Body (mid-hip) x in the gait frame.
         double body_x() const;
         // Current foothold of each leg in world x and height.
@@ -221,6 +226,7 @@ class WalkGait {
         std::vector<Riser> risers;
         double edge_margin = 0.03;
         double world_offset = 0.0;
+        double stance_rate = 1.0;
         double ground(double x) const { return ground_fn ? ground_fn(x + world_offset) : 0.0; }
         double hip_ground(double x) const { return hip_ground_fn ? hip_ground_fn(x + world_offset) : 0.0; }
         // Moves a touchdown contact x (gait frame) out of the band in front of

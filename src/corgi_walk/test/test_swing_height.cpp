@@ -184,3 +184,29 @@ TEST(SwingHeight, EvenSpeedLowersThePeakJointSpeed) {
     }
     EXPECT_NEAR(lowest_on, lowest_off, 0.01);
 }
+
+// Hip travel of the stance legs per gait cycle, and when each leg swings.
+TEST(StanceRate, MovesTheBodyFasterOnTheSameClock) {
+    auto run = [](double rate, bool set, std::vector<std::array<int, 4>>& swings) {
+        WalkGait gait(true, 0.0, 100);
+        gait.stand_height = 0.25;
+        gait.step_height = 0.04;
+        std::array<double, 8> init = gait.get_init_eta(0.3);
+        gait.initialize(init.data(), 0.3);
+        gait.set_velocity(0.1);
+        if (set) gait.set_stance_rate(rate);
+        const double start = gait.body_x();
+        for (int k = 0; k < 900; ++k) { // three cycles
+            const auto eta = gait.step();
+            for (double t : eta[0]) EXPECT_TRUE(std::isfinite(t));
+            swings.push_back(gait.get_swing_phase());
+        }
+        return gait.body_x() - start;
+    };
+    std::vector<std::array<int, 4>> plain, one, faster;
+    const double x0 = run(1.0, false, plain), x1 = run(1.0, true, one), x2 = run(1.2, true, faster);
+    EXPECT_DOUBLE_EQ(x0, x1);
+    EXPECT_NEAR(x2, 1.2 * x0, 1e-6);
+    EXPECT_EQ(plain, one);
+    EXPECT_EQ(plain, faster);
+}

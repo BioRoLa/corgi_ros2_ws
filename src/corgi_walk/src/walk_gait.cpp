@@ -163,7 +163,7 @@ std::array<std::array<double, 4>, 2> WalkGait::step()
     touchdown = false;
     for (int i = 0; i < 4; i++)
     {
-        next_hip[i][0] += dS + sign_diff[i] * diff_dS;
+        next_hip[i][0] += stance_rate * (dS + sign_diff[i] * diff_dS);
         // Each hip rides stand_height above the (smoothed) terrain under it.
         next_hip[i][1] = stand_height + hip_ground(next_hip[i][0]);
         duty[i] += incre_duty;

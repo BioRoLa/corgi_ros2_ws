@@ -317,6 +317,13 @@ int main(int argc, char **argv) {
     BodySway sway;
     sway.margin = node->declare_parameter<double>("sway.margin", 0.0);
     sway.limit = node->declare_parameter<double>("sway.limit", sway.limit);
+    // Phase hold on a stair: without it the body covers less than a tread per
+    // cycle, the footholds drift across the treads and some leg is stretched to
+    // its limit. Stance rate change per metre of lag, 0: off.
+    const double phase_gain = node->declare_parameter<double>("stair.phase_gain", 0.0);
+    // Largest theta commanded while walking (deg), 0: off. There is no mechanical stop.
+    const double max_theta_cmd = node->declare_parameter<double>("max_theta", 0.0) * M_PI / 180.0;
+    double planned_travel = 0.0, travel_start = 0.0;
     BodySway::Shift shift;
     std::array<std::array<double, 2>, 4> leg_shift{}; // the part of it each leg pose carries
     const double foot_y = corgi_robot::abad_track / 2.0 + corgi_robot::abad_axis_to_wheel_plane;
@@ -546,6 +553,7 @@ int main(int argc, char **argv) {
                 pose = move_hip(pose, i, leg_shift[i][0], leg_shift[i][1]);
                 if (stance_flags[i] == 0) pose.x() = std::max(pose.x(), walk_gait.min_swing_theta);
             }
+            if (max_theta_cmd > 0.0) pose.x() = std::min(pose.x(), max_theta_cmd); // NaN stays NaN: caught below
             pose.y() -= gait_pitch;
             if (!pose.allFinite()) {
                 // Never command NaN: it takes the simulator (or the motors) down.
@@ -655,6 +663,7 @@ int main(int argc, char **argv) {
             yaw_ref = yaw;
             heading << std::cos(yaw), std::sin(yaw);
             pos_ref << pos.x(), pos.y();
+            travel_start = pos.x();
             reference_set = true;
         }
         pos_ref += target_vel * mpc.dt * heading;
@@ -697,6 +706,11 @@ int main(int argc, char **argv) {
             gait_offset = pos.x() - shift.position[0] - walk_gait.body_x();
             walk_gait.set_world_offset(gait_offset);
             gait_pitch = stair.pitch(pos.x());
+            planned_travel += target_vel * mpc.dt;
+            if (phase_gain > 0.0) {
+                const double lag = planned_travel - (pos.x() - shift.position[0] - travel_start);
+                walk_gait.set_stance_rate(std::clamp(1.0 + phase_gain * lag, 0.5, 1.6));
+            }
         }
         {
             std_msgs::msg::Float64MultiArray foot_msg;
