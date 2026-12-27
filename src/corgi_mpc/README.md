@@ -109,6 +109,8 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `stair.phase_gain` | 0 (off) | 1/m; stance legs speed up by this much per metre the body lags, so each cycle covers one tread (needs `step_length` = tread). 20 tested |
 | `max_theta` | 0 (off) | deg; largest theta commanded while walking. There is no mechanical stop |
 | `stair.start_x` | 0 (floor) | start standing on the stair with the body near this world x, tilted with it; the simulator must spawn the robot there (corgi_isaac `world:=stairs_mid`) |
+| `plan.file` | "" (off) | play back a stair gait cycle found offline (corgi_walk `plans/*.plan`) instead of planning with `WalkGait`; needs `state_source:=sim_driver`, timing contact, `step_length` = tread. Sets riser and tread; `stair.start_x` is where to start. See corgi_walk's README |
+| `plan.track` | 2.0 | plan playback: extra body shift per metre of shortfall |
 | `fall.max_tilt` | 45 | roll or pitch (deg) past which the walk stops |
 | `fall.hold_scale` | 0.0 | swing gains applied to the legs after a fall (0: limp) |
 

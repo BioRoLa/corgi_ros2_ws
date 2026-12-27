@@ -20,10 +20,17 @@ ament_target_dependencies(walk_exp
   corgi_msgs
 )
 
+# Offline: gait cycle for a stair (no ROS)
+find_package(Eigen3 REQUIRED NO_MODULE)
+find_package(Threads REQUIRED)
+add_executable(optimize_stair_plan optimize_stair_plan.cpp)
+target_link_libraries(optimize_stair_plan ${PROJECT_NAME} Eigen3::Eigen Threads::Threads)
+
 # Install executables
 install(TARGETS
   walk_main
   trot_main
   walk_exp
+  optimize_stair_plan
   DESTINATION lib/${PROJECT_NAME}
 )

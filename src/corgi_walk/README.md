@@ -274,3 +274,21 @@ This package is used by:
 - `install/corgi_walk/lib/corgi_walk/walk_main`
 - `install/corgi_walk/lib/corgi_walk/trot_main`
 - `install/corgi_walk/lib/corgi_walk/walk_exp`
+
+## Stair plans (offline)
+
+`optimize_stair_plan` finds one periodic gait cycle up a regular stair: body
+path, footholds, swing timing and swing paths together, by least squares with
+penalties on leg range, foot arc, tipping margin, wheel against stair, motor
+speed and static torque. The limits are soft: read the summary line it prints
+(also the first line of the `.plan` file).
+
+```bash
+ros2 run corgi_walk optimize_stair_plan 0.09 0.30 stair_9x30.plan 0.05 145 40 0.045 0.15 15 40
+ros2 run corgi_walk optimize_stair_plan --start stair_9x30.plan 1.05 1.9   # spawn x,z,pitch
+```
+
+`stair_plan.hpp` has the plan and the leg poses; `walk_closed` plays it back
+with `plan.file`. Isaac Sim, starting on the stair, known geometry, 50 s, one
+run each: 6x30, 9x30 and 12x25 cm climbed; 9x25 stumbled on the way.
+Not for the robot yet: legs reach 150 deg, and there is no mechanical stop.

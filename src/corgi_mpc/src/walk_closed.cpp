@@ -34,6 +34,7 @@
 
 #include "mpc.hpp"
 #include "corgi_walk/body_sway.hpp"
+#include "corgi_walk/stair_plan.hpp"
 #include "stair_reference.hpp"
 
 namespace {
@@ -92,6 +93,22 @@ int main(int argc, char **argv) {
     // Start standing on the stair with the body near this world x, tilted with
     // the stair (the simulator must spawn the robot there); 0: on the floor.
     const double stair_start_x = node->declare_parameter<double>("stair.start_x", 0.0);
+    // Play back a gait cycle found offline (optimize_stair_plan) instead of
+    // planning with WalkGait. It sets the stair and the start; start_x is where
+    // the body (CoM) starts at the earliest. Empty: off.
+    const std::string plan_file = node->declare_parameter<std::string>("plan.file", "");
+    const bool use_plan = !plan_file.empty();
+    StairPlan plan;
+    double plan_phase = 0.0;
+    StairPlanTracker plan_tracker;
+    plan_tracker.gain = node->declare_parameter<double>("plan.track", plan_tracker.gain);
+    if (use_plan) {
+        plan = load_stair_plan(plan_file);
+        stair.riser = plan.riser;
+        stair.tread = plan.tread;
+        stair.smooth = plan.tread;
+        plan_phase = stair_plan_start(plan, stair_start_x - stair.first_riser);
+    }
     // Fall detection: past this roll or pitch the walk stops for good (no
     // gait, no MPC forces, zero foot force) and the legs go limp.
     const double max_tilt = node->declare_parameter<double>("fall.max_tilt", 45.0) * M_PI / 180.0;
@@ -272,6 +289,11 @@ int main(int argc, char **argv) {
         imp_cmd_pub->publish(imp_cmd);
     };
 
+    if (use_plan && (contact_source != "timing" || state_source != "sim_driver")) {
+        RCLCPP_ERROR(node->get_logger(), "plan.file needs contact_source:=timing and state_source:=sim_driver");
+        return 1;
+    }
+
     // ---- Gait ----
     LegModel legmodel(sim);
     WalkGait walk_gait(sim, 0.0, mpc.freq);
@@ -338,7 +360,25 @@ int main(int argc, char **argv) {
         return Eigen::Vector3d(q[0], -q[1], q[2]);
     };
     double gait_pitch = 0.0; // body pitch the leg poses are turned by (0 on flat ground)
-    if (stair.active() && stair_start_x > 0.0) {
+    const StairPlanKinematics plan_kin(legmodel);
+    std::array<double, 2> plan_shortfall{}, plan_offset{};  // measured in the last control step
+    double plan_track_y = 0.0;                               // world y of the plan's y = 0
+    // Gait eta (level frame) and gamma of the plan at its present phase.
+    std::array<double, 4> plan_gamma{};
+    if (use_plan) {
+        const auto body = plan.body(plan_phase);
+        gait_pitch = -body.tilt;
+        for (int i = 0; i < 4; ++i) {
+            const auto q = stair_plan_pose(plan, plan_kin, i, plan_phase);
+            init_eta[2 * i] = q.theta;
+            const double beta = q.beta + gait_pitch;
+            init_eta[2 * i + 1] = (i == 1 || i == 2) ? beta : -beta;
+            plan_gamma[i] = q.gamma;
+        }
+        const double up = mpc.com_offset.z();
+        RCLCPP_INFO(node->get_logger(), "Plan %s: start phase %.4f, spawn body at x %.4f z %.4f pitch %.2f deg", plan_file.c_str(), plan_phase,
+                    stair.first_riser + body.p[0] + up * std::sin(body.tilt), body.p[2] - up * std::cos(body.tilt), gait_pitch * 180.0 / M_PI);
+    } else if (stair.active() && stair_start_x > 0.0) {
         // Walk the gait (not the robot) up to start_x, to the next moment all
         // four feet are down: that pose is where the robot starts from.
         walk_gait.set_velocity(velocity);
@@ -368,6 +408,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 4; ++i) {
         double gait_beta = (i == 1 || i == 2) ? init_eta[2 * i + 1] : -init_eta[2 * i + 1];
         stand_pose[i] = gait_to_motor(init_eta[2 * i], gait_beta);
+        stand_pose[i].z() += plan_gamma[i];
     }
 
     // ---- Stand up from wheel mode ----
@@ -516,7 +557,21 @@ int main(int argc, char **argv) {
         }
         const int apex_lowered_before = walk_gait.apex_lowered;
         const int rejected_before = walk_gait.short_contacts_rejected;
-        std::array<std::array<double, 4>, 2> eta = walk_gait.step();
+        std::array<std::array<double, 4>, 2> eta;
+        if (use_plan) {
+            plan_phase += target_vel / plan.tread * mpc.dt;
+            plan_tracker.step(plan_shortfall, plan_offset, mpc.dt);
+            for (int i = 0; i < 4; ++i) {
+                const auto d = plan_tracker.leg(i, plan.leg(i, plan_phase).swinging, mpc.dt);
+                const auto q = stair_plan_pose(plan, plan_kin, i, plan_phase, d[0], d[1]);
+                eta[0][i] = std::clamp(q.theta, legmodel.min_theta, legmodel.max_theta);
+                eta[1][i] = q.beta;
+                plan_gamma[i] = q.gamma;
+            }
+            gait_pitch = -plan.body(plan_phase).tilt;
+        } else {
+            eta = walk_gait.step();
+        }
         if (walk_gait.apex_lowered != apex_lowered_before) {
             const int leg = walk_gait.last_lowered_leg;
             RCLCPP_INFO(node->get_logger(), "Swing apex of leg %c lowered to %.3f m to stay above %.0f deg (%d so far)",
@@ -527,6 +582,7 @@ int main(int argc, char **argv) {
                         'A' + walk_gait.last_rejected_leg, walk_gait.short_contacts_rejected);
         }
         std::array<int, 4> stance_flags = walk_gait.get_stance();
+        if (use_plan) for (int i = 0; i < 4; ++i) stance_flags[i] = plan.leg(i, plan_phase).swinging ? 0 : 1;
         if (sway.margin > 0.0 && target_vel > 1e-3) {
             BodySway::Gait plan;
             const double world_x = walk_gait.body_x() + gait_offset;
@@ -550,6 +606,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; ++i) {
             // The gait plans in a level frame; the leg pose is relative to the body.
             Eigen::Vector3d pose = gait_to_motor(eta[0][i], eta[1][i]);
+            if (use_plan) pose.z() += plan_gamma[i];
             if (sway.margin > 0.0) {
                 const double phase = (walk_gait.get_duty()[i] - 1.0) / walk_gait.get_swing_time() + 1.0;
                 const double share = sway.leg_share(i, walk_gait.get_swing_phase()[i] == 1, phase, mpc.dt);
@@ -722,10 +779,37 @@ int main(int argc, char **argv) {
                                                    stair.ground_slope(s_k) * vx_k,
                                                    -mpc.gravity;
         }
+        if (use_plan) {
+            const double rate = target_vel / plan.tread * plan.period;  // plan time per real time
+            for (int k = 0; k < mpc.N - 1; ++k) {
+                const auto b = plan.body(plan_phase + (k + 1) * mpc.dt * target_vel / plan.tread);
+                x_ref.segment(k * mpc.n_x, mpc.n_x) << 0.0, -b.tilt, yaw_ref,
+                                                       stair.first_riser + b.p[0], plan_track_y + b.p[1], b.p[2],
+                                                       0.0, -rate * b.tilt_rate, 0.0,
+                                                       rate * b.vel[0], rate * b.vel[1], rate * b.vel[2],
+                                                       -mpc.gravity;
+            }
+            // CoM and standing feet against the plan (the stair runs along world x).
+            const auto b = plan.body(plan_phase);
+            const Eigen::Vector3d com = Eigen::Vector3d(pos.x(), pos.y(), 0.0) + world_from_body * mpc.com_offset;
+            if (loop_count == 0) plan_track_y = com.y() - b.p[1];
+            plan_offset = {com.x() - stair.first_riser - b.p[0], com.y() - plan_track_y - b.p[1]};
+            std::array<double, 2> feet{};
+            int down = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (!in_stance[i]) continue;
+                const auto q = stair_plan_pose(plan, plan_kin, i, plan_phase);
+                feet[0] += com.x() + r[i].x() - stair.first_riser - q.centre_x;
+                feet[1] += com.y() + r[i].y() - plan_track_y - StairPlan::side(i) * StairPlan::foot_y;
+                ++down;
+            }
+            for (int a = 0; a < 2 && down > 0; ++a) plan_shortfall[a] = feet[a] / down - plan_offset[a];
+            shift.position = {plan_offset[0] + plan_shortfall[0], b.p[1]};
+        }
         // The robot does not track the gait's hip x exactly (it lags on flat
         // ground by about 10 %): keep the gait's terrain lookups on the
         // measured body x.
-        if (stair.active()) {
+        if (stair.active() && !use_plan) {
             gait_offset = pos.x() - shift.position[0] - walk_gait.body_x();
             walk_gait.set_world_offset(gait_offset);
             gait_pitch = stair.pitch(pos.x());

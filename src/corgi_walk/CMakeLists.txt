@@ -49,6 +49,10 @@ install(DIRECTORY include/
   DESTINATION include
 )
 
+install(DIRECTORY plans
+  DESTINATION share/${PROJECT_NAME}
+)
+
 # Export
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_dependencies(
@@ -70,6 +74,9 @@ if(BUILD_TESTING)
   target_link_libraries(test_contact_events ${PROJECT_NAME})
   ament_add_gtest(test_body_sway test/test_body_sway.cpp)
   target_link_libraries(test_body_sway ${PROJECT_NAME})
+  ament_add_gtest(test_stair_plan test/test_stair_plan.cpp)
+  target_link_libraries(test_stair_plan ${PROJECT_NAME})
+  target_compile_definitions(test_stair_plan PRIVATE PLAN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/plans")
 endif()
 
 ament_package()

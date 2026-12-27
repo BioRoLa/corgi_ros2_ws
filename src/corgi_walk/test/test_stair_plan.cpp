@@ -1,0 +1,81 @@
+// The stored stair plans and their playback (stair_plan.hpp).
+#include <gtest/gtest.h>
+
+#include "corgi_walk/stair_plan.hpp"
+
+namespace {
+constexpr double kDeg = M_PI / 180.0;
+class StoredPlan : public ::testing::TestWithParam<const char*> {
+    protected:
+        StairPlan plan = load_stair_plan(std::string(PLAN_DIR) + "/" + GetParam());
+        LegModel leg{true};
+        StairPlanKinematics kin{leg};
+};
+}  // namespace
+
+TEST_P(StoredPlan, StaysOffTheLegLimitsAndMovesSmoothly) {
+    std::array<StairPlanKinematics::Pose, 4> last;
+    const int n = 2000;
+    for (int k = 0; k <= n; ++k)
+        for (int i = 0; i < 4; ++i) {
+            const auto q = stair_plan_pose(plan, kin, i, static_cast<double>(k) / n);
+            ASSERT_TRUE(std::isfinite(q.theta) && std::isfinite(q.beta) && std::isfinite(q.gamma));
+            EXPECT_GT(q.theta, 40 * kDeg);
+            EXPECT_LT(q.theta, 154 * kDeg);
+            if (k > 0) {  // 350 deg/s
+                EXPECT_LT(std::abs(q.theta - last[i].theta) + std::abs(q.beta - last[i].beta), 350 * kDeg * plan.period / n);
+                EXPECT_LT(std::abs(q.gamma - last[i].gamma), 350 * kDeg * plan.period / n);
+            }
+            last[i] = q;
+        }
+}
+
+TEST_P(StoredPlan, RepeatsOneTreadFurther) {
+    for (double phase : {0.0, 0.21, 0.48, 0.77})
+        for (int i = 0; i < 4; ++i) {
+            const auto a = stair_plan_pose(plan, kin, i, phase), b = stair_plan_pose(plan, kin, i, phase + 3.0);
+            EXPECT_NEAR(a.theta, b.theta, 1e-9);
+            EXPECT_NEAR(a.beta, b.beta, 1e-9);
+            EXPECT_NEAR(b.centre_x - a.centre_x, 3 * plan.tread, 1e-9);
+            EXPECT_NEAR(b.centre_z - a.centre_z, 3 * plan.riser, 1e-9);
+        }
+}
+
+// The leg model puts the bottom of a standing foot on its tread.
+TEST_P(StoredPlan, StandingFeetAreOnTheirTreads) {
+    for (int k = 0; k < 100; ++k)
+        for (int i = 0; i < 4; ++i) {
+            const double phase = k / 100.0;
+            const auto l = plan.leg(i, phase);
+            if (l.swinging) continue;
+            const auto b = plan.body(phase);
+            const auto hip = StairPlan::hip(b, i);
+            const auto q = stair_plan_pose(plan, kin, i, phase);
+            leg.contact_map_3d(q.theta, q.beta, q.gamma);
+            EXPECT_NEAR(hip[2] + leg.contact_p_3d[2], l.ground, 0.003);
+            EXPECT_NEAR(plan.terrain(q.centre_x), l.ground, 1e-9);
+        }
+}
+
+TEST_P(StoredPlan, StartsWithAllFeetDown) {
+    const double phase = stair_plan_start(plan, 0.8);
+    EXPECT_NEAR(plan.body(phase).p[0], 0.8 + plan.tread / 4, plan.tread / 2);  // within a gap or two
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(plan.leg(i, phase).swinging);
+}
+
+INSTANTIATE_TEST_SUITE_P(Plans, StoredPlan, ::testing::Values("stair_6x30.plan", "stair_9x30.plan", "stair_9x25.plan", "stair_12x25.plan"),
+                         [](const auto& info) { std::string s = info.param; return s.substr(6, s.find('.') - 6); });
+
+TEST(StairPlanTracker, LandingLegAllowsForTheBodyAndBlends) {
+    StairPlanTracker t;
+    std::array<double, 2> last{};
+    for (int k = 0; k < 200; ++k) {
+        t.step({0.01, -0.01}, {-0.02, 0.005}, 0.01);
+        const auto d = t.leg(2, k >= 100, 0.01);
+        if (k == 99) { EXPECT_NEAR(d[0], 0.02, 1e-4); EXPECT_NEAR(d[1], -0.02, 1e-4); }
+        if (k > 0) EXPECT_LT(std::hypot(d[0] - last[0], d[1] - last[1]), 0.004);
+        last = d;
+    }
+    EXPECT_NEAR(last[0], -0.02, 1e-9);
+    EXPECT_NEAR(last[1], 0.005, 1e-9);
+}
