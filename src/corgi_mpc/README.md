@@ -105,6 +105,8 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `stair.first_riser`, `stair.riser`, `stair.tread`, `stair.steps` | 0.6, 0 (flat), 0.3, 3 | known stair along world +x (m) |
 | `stair.smooth`, `stair.pitch_gain` | 0.3, 1.0 | ramp length per riser (m); body pitch share of the hip-to-hip slope |
 | `stair.edge_footholds` | false | move footholds off riser edges (experimental, see Stairs) |
+| `stair.phase_gain` | 0 (off) | 1/m; stance legs speed up by this much per metre the body lags, so each cycle covers one tread (needs `step_length` = tread). 20 tested |
+| `max_theta` | 0 (off) | deg; largest theta commanded while walking. There is no mechanical stop |
 | `stair.start_x` | 0 (floor) | start standing on the stair with the body near this world x, tilted with it; the simulator must spawn the robot there (corgi_isaac `world:=stairs_mid`) |
 | `fall.max_tilt` | 45 | roll or pitch (deg) past which the walk stops |
 | `fall.hold_scale` | 0.0 | swing gains applied to the legs after a fall (0: limp) |
