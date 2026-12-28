@@ -14,12 +14,15 @@
   <depend>rclcpp</depend>
   <depend>std_msgs</depend>
   <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
   <depend>tf2_msgs</depend>
   <depend>corgi_msgs</depend>
   <depend>corgi_utils</depend>
   <depend>corgi_walk</depend>
   <depend>corgi_force_estimation</depend>
+  <exec_depend>corgi_odometry</exec_depend>
 
+  <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 

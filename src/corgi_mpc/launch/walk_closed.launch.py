@@ -21,17 +21,23 @@ def _setup(context):
     state_source = get('state_source')
     if environment not in ('sim', 'real'):
         raise ValueError('environment must be sim or real')
-    if state_source not in ('odom_legacy', 'sim_driver'):
-        raise ValueError('state_source must be odom_legacy or sim_driver')
-    if state_source == 'sim_driver' and environment != 'sim':
-        raise ValueError('state_source:=sim_driver requires environment:=sim')
+    if state_source not in ('odom_legacy', 'sim_driver', 'esekf'):
+        raise ValueError('state_source must be odom_legacy, sim_driver or esekf')
+    if state_source != 'odom_legacy' and environment != 'sim':
+        raise ValueError(f'state_source:={state_source} requires environment:=sim')
+    contact = get('contact')
+    if contact not in ('timing', 'gmo'):
+        raise ValueError('contact must be timing or gmo')
+    if contact == 'gmo' and environment != 'sim':
+        raise ValueError('contact:=gmo requires environment:=sim')
     time_arg = get('use_sim_time')
     use_sim_time = environment == 'sim' if time_arg == 'auto' else _boolean(time_arg, 'use_sim_time')
     if use_sim_time != (environment == 'sim'):
         raise ValueError('use_sim_time must match environment for force control and estimation')
 
     params = [{'use_sim_time': use_sim_time}]
-    mpc_params = [{'use_sim_time': use_sim_time, 'state_source': state_source}]
+    mpc_params = [{'use_sim_time': use_sim_time, 'state_source': state_source,
+                   'contact_source': contact}]
     params_file = get('params_file')
     if params_file:
         mpc_params.append(params_file)
@@ -46,6 +52,16 @@ def _setup(context):
                  name='corgi_odometry_legacy', output='screen', parameters=params),
             Node(package='corgi_odometry_legacy', executable='corgi_z_position_legacy',
                  name='corgi_z_position_legacy', output='screen', parameters=params),
+        ]
+    if state_source == 'esekf' or contact == 'gmo':
+        # GMO contact and the ES-EKF, on speeds taken from the angles as an
+        # encoder gives them. Its odom -> base_link must not mix with the
+        # simulator's true one on /tf.
+        actions += [
+            Node(package='corgi_odometry', executable='corgi_leg_odom',
+                 name='corgi_leg_odom', output='screen',
+                 parameters=params + [{'config': 'sim_abad', 'rates_from_angles': True}],
+                 remappings=[('/tf', '/ekf/tf')]),
         ]
     actions += [
         Node(package='corgi_force_estimation', executable='force_estimation_node',
@@ -64,7 +80,9 @@ def _setup(context):
 def generate_launch_description():
     defaults = (
         ('environment', 'sim', 'sim or real'),
-        ('state_source', 'odom_legacy', 'odom_legacy, or sim_driver (Webots ground truth)'),
+        ('state_source', 'odom_legacy', 'odom_legacy, sim_driver (simulator ground truth) or esekf '
+         '(estimated attitude and velocity, true position; simulation)'),
+        ('contact', 'timing', 'stance legs by timing, or gmo: with measured contact (simulation)'),
         ('use_sim_time', 'auto', 'auto (follows environment), true or false'),
         ('params_file', '', 'optional YAML with walk_closed parameters (gait, gains, stop)'),
     )

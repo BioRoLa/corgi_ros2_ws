@@ -34,7 +34,8 @@ also `corgi_imu`'s `imu_node`.
 | Argument | Default | Use |
 |---|---|---|
 | `environment` | `sim` | `sim` or `real` |
-| `state_source` | `odom_legacy` | `odom_legacy`, or `sim_driver` (simulation only) |
+| `state_source` | `odom_legacy` | `odom_legacy`, `sim_driver` or `esekf` (the last two simulation only) |
+| `contact` | `timing` | `timing`, or `gmo` (simulation only): the parameter `contact_source` |
 | `use_sim_time` | `auto` | follows `environment` |
 | `params_file` | empty | YAML with `walk_closed` parameters, under `corgi_mpc: ros__parameters:` |
 
@@ -42,6 +43,19 @@ also `corgi_imu`'s `imu_node`.
 `sim/body/velocity` from the corgi_sim driver. The Webots floor is not at
 z = 0, so the controller locates it once, from the leg kinematics at the first
 MPC step while all four feet are down.
+
+`state_source:=esekf` takes attitude, body rates and velocity from
+corgi_odometry's ES-EKF (`/ekf`); the position is still the simulator's, because
+the estimate drifts. The launch file starts `corgi_leg_odom` with
+`config:=sim_abad` and motor speeds taken from the angles.
+
+`contact:=gmo` adds corgi_odometry's measured contact to the gait's schedule
+(`measured_contact.hpp`): a landing leg gets force from the MPC once it touches
+(or after 150 ms), and a swinging leg that touches early becomes a stance leg.
+Lift-off stays on the schedule. `mpc/contact` publishes the legs the MPC uses.
+
+The walk does not start on an estimate older than 50 ms, and ends (all feet
+down, then standing) when it gets older than 100 ms.
 
 ## Open loop (walk_open)
 
@@ -109,6 +123,18 @@ commanded):
 
 \* Only with a 3D-foot height estimate in `corgi_z_position_legacy`, which is
 not on this branch (see below). Use `state_source:=sim_driver` in simulation.
+
+Isaac Sim, flat ground, default parameters, 2026-12-29:
+
+| `state_source`, `contact` | Distance | Roll | Pitch | Body height range | Torque rms |
+|---|---|---|---|---|---|
+| `sim_driver`, `timing` | 1.80 m | −1.5° to +1.1° | −0.5° to +2.9° | 12 mm | 6.2 N·m |
+| `esekf`, `timing` | 1.79 m | −1.9° to +1.2° | −1.1° to +2.8° | 14 mm | 8.2 N·m |
+| `esekf`, `gmo` (2 runs) | 1.90, 1.91 m | −1.9° to +1.1° | −0.7° to +2.9° | 14 mm | 7.5, 7.3 N·m |
+
+With `stance.b*` and `swing.b*` at 100 the true-state walk is as good, but
+`esekf` with `gmo` was rougher (roll −8.6° to +2.9°, torque at its limit 10 % of
+the time, one run). Not explained yet.
 
 Known behaviour:
 

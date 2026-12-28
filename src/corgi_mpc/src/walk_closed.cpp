@@ -23,6 +23,8 @@
 #include "corgi_msgs/msg/motor_state_stamped.hpp"
 #include "corgi_msgs/msg/contact_state_stamped.hpp"
 #include "corgi_msgs/msg/imu_stamped.hpp"
+#include "corgi_msgs/msg/gmo_contact_state_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "tf2_msgs/msg/tf_message.hpp"
 
 #include "corgi_utils/leg_model.hpp"
@@ -31,6 +33,7 @@
 #include "corgi_walk/walk_gait.hpp"
 
 #include "mpc.hpp"
+#include "measured_contact.hpp"
 
 namespace {
 
@@ -90,14 +93,23 @@ int main(int argc, char **argv) {
     const std::string config_path    = node->declare_parameter<std::string>("config_path", "");
     // odom_legacy: the topics above. sim_driver (simulation only): Webots ground
     // truth, /tf odom -> base_link and sim/body/velocity from corgi_sim.
+    // esekf: attitude, body rates and velocity from corgi_odometry (/ekf); the
+    // position still comes from the simulator, because the estimate drifts.
     const std::string state_source   = node->declare_parameter<std::string>("state_source", "odom_legacy");
-    if (state_source != "odom_legacy" && state_source != "sim_driver") {
-        RCLCPP_ERROR(node->get_logger(), "state_source must be odom_legacy or sim_driver");
+    if (state_source != "odom_legacy" && state_source != "sim_driver" && state_source != "esekf") {
+        RCLCPP_ERROR(node->get_logger(), "state_source must be odom_legacy, sim_driver or esekf");
+        return 1;
+    }
+    // Stance legs of the MPC: timing (the gait's schedule only) or gmo (the
+    // schedule with corgi_odometry's measured contact, see measured_contact.hpp).
+    const std::string contact_source = node->declare_parameter<std::string>("contact_source", "timing");
+    if (contact_source != "timing" && contact_source != "gmo") {
+        RCLCPP_ERROR(node->get_logger(), "contact_source must be timing or gmo");
         return 1;
     }
 
-    if (state_source == "sim_driver" && !sim) {
-        RCLCPP_ERROR(node->get_logger(), "state_source:=sim_driver needs use_sim_time:=true");
+    if (state_source != "odom_legacy" && !sim) {
+        RCLCPP_ERROR(node->get_logger(), "state_source:=%s needs use_sim_time:=true", state_source.c_str());
         return 1;
     }
 
@@ -124,7 +136,9 @@ int main(int argc, char **argv) {
     corgi_msgs::msg::ImuStamped imu;
     geometry_msgs::msg::Vector3 odom_pos, odom_vel;
     double odom_z = stand_height;
-    const bool use_sim_state = state_source == "sim_driver";
+    const bool use_ekf = state_source == "esekf";
+    const bool use_sim_state = state_source == "sim_driver" || use_ekf;
+    const bool use_gmo = contact_source == "gmo";
     bool sim_pos_received = false, sim_vel_received = false;
     geometry_msgs::msg::Vector3 sim_pos, sim_vel;
 
@@ -170,6 +184,32 @@ int main(int argc, char **argv) {
                 sim_vel_received = true;
             });
     }
+
+    nav_msgs::msg::Odometry ekf;
+    bool ekf_received = false;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ekf_sub;
+    if (use_ekf) {
+        ekf_sub = node->create_subscription<nav_msgs::msg::Odometry>(
+            "/ekf", 10, [&](const nav_msgs::msg::Odometry::SharedPtr msg) {
+                ekf = *msg;
+                ekf_received = true;
+            });
+    }
+    std::array<bool, 4> gmo_contact = {true, true, true, true};
+    bool gmo_received = false;
+    rclcpp::Time gmo_time = node->now();
+    rclcpp::Subscription<corgi_msgs::msg::GMOContactStateStamped>::SharedPtr gmo_sub;
+    if (use_gmo) {
+        gmo_sub = node->create_subscription<corgi_msgs::msg::GMOContactStateStamped>(
+            "gmo/contact_state", 10, [&](const corgi_msgs::msg::GMOContactStateStamped::SharedPtr msg) {
+                gmo_contact = {msg->module_a.contact, msg->module_b.contact, msg->module_c.contact, msg->module_d.contact};
+                gmo_received = true;
+                gmo_time = node->now();
+            });
+    }
+    // Stance flags the MPC uses, every control step (for logging).
+    auto stance_pub = node->create_publisher<corgi_msgs::msg::ContactStateStamped>("mpc/contact", 10);
+    corgi_msgs::msg::ContactStateStamped stance_msg;
 
     corgi_msgs::msg::ImpedanceCmdStamped imp_cmd;
     corgi_msgs::msg::ContactStateStamped contact_state;
@@ -272,13 +312,42 @@ int main(int argc, char **argv) {
         sleep_one_period();
     }
 
+    // Age of the estimate (s). When messages get lost or queue up the estimator
+    // falls behind; walking on that made the robot fall in Isaac Sim.
+    auto estimate_age = [&]() {
+        const auto type = node->get_clock()->get_clock_type();
+        double age = 0.0;
+        if (use_ekf) age = std::max(age, ekf_received ? (node->now() - rclcpp::Time(ekf.header.stamp, type)).seconds() : 1e3);
+        if (use_gmo) age = std::max(age, gmo_received ? (node->now() - gmo_time).seconds() : 1e3);
+        return age;
+    };
+    if (estimate_age() > 0.05) {
+        // Better to keep standing than to walk on missing or old measurements.
+        RCLCPP_ERROR(node->get_logger(), "corgi_odometry's state is missing or %.0f ms old after the trigger: not walking", 1e3 * estimate_age());
+        return 1;
+    }
+
     for (auto &cmd : imp_cmd_modules) set_gains(cmd, stance);
 
     // ---- MPC loop ----
     RCLCPP_INFO(node->get_logger(), "MPC Controller Starts ...");
-    const int target_loop = static_cast<int>(duration * mpc.freq);
+    int target_loop = static_cast<int>(duration * mpc.freq);
     const int ramp_loop = mpc.freq; // 1 s
     std::array<bool, 4> in_stance = {true, true, true, true};
+    std::array<bool, 4> loaded = in_stance;  // legs the MPC may use; differs from in_stance only with contact_source gmo
+    MeasuredContact measured_contact;
+    // The estimator starts at yaw 0; the position is in the simulator's frame.
+    Eigen::Matrix3d world_from_ekf = Eigen::Matrix3d::Identity();
+    if (use_ekf && imu_received) {
+        Eigen::Matrix3d a, b;
+        const auto &o = ekf.pose.pose.orientation;
+        if (corgi_force::body_rotation(Eigen::Quaterniond(imu.orientation.w, imu.orientation.x, imu.orientation.y, imu.orientation.z), a) &&
+            corgi_force::body_rotation(Eigen::Quaterniond(o.w, o.x, o.y, o.z), b)) {
+            const double turn = std::atan2(a(1, 0), a(0, 0)) - std::atan2(b(1, 0), b(0, 0));
+            world_from_ekf = Eigen::AngleAxisd(turn, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+            RCLCPP_INFO(node->get_logger(), "/ekf heading turned by %.1f deg into the simulator's frame", turn * 180.0 / M_PI);
+        }
+    }
     double target_vel = 0.0;
     bool reference_set = false;
     bool ground_located = false;
@@ -306,6 +375,11 @@ int main(int argc, char **argv) {
             continue;
         }
 
+        if (loop_count < target_loop && estimate_age() > 0.1) {
+            RCLCPP_ERROR(node->get_logger(), "corgi_odometry's state is %.0f ms old: ending the walk", 1e3 * estimate_age());
+            target_loop = loop_count;
+        }
+
         // Velocity profile: ramp up, then cruise until the stop.
         if (loop_count < ramp_loop) {
             target_vel += velocity / ramp_loop;
@@ -320,19 +394,38 @@ int main(int argc, char **argv) {
             imp_cmd_modules[i]->theta = pose.x();
             imp_cmd_modules[i]->beta = pose.y();
             imp_cmd_modules[i]->gamma = pose.z();
-            if (swing_phase[i] == 1 && in_stance[i]) {
+            bool stance_now = swing_phase[i] == 0;
+            loaded[i] = stance_now;
+            if (use_gmo) {
+                const auto leg = measured_contact.step(i, stance_now, gmo_contact[i]);
+                stance_now = leg.stance;
+                loaded[i] = leg.loaded;
+            }
+            if (!stance_now && in_stance[i]) {
                 in_stance[i] = false;
                 set_gains(imp_cmd_modules[i], swing);
-            } else if (swing_phase[i] == 0 && !in_stance[i]) {
+            } else if (stance_now && !in_stance[i]) {
                 in_stance[i] = true;
                 set_gains(imp_cmd_modules[i], stance);
             }
         }
+        stance_msg.header.stamp = node->now();
+        stance_msg.module_a.contact = loaded[0];
+        stance_msg.module_b.contact = loaded[1];
+        stance_msg.module_c.contact = loaded[2];
+        stance_msg.module_d.contact = loaded[3];
+        stance_pub->publish(stance_msg);
 
         // Body state in the world frame
         Eigen::Matrix3d world_from_body = Eigen::Matrix3d::Identity();
         Eigen::Vector3d ang_vel_body = Eigen::Vector3d::Zero();
-        if (imu_received) {
+        if (use_ekf) {
+            const auto &o = ekf.pose.pose.orientation;
+            const auto &w = ekf.twist.twist.angular;
+            if (!corgi_force::body_rotation(Eigen::Quaterniond(o.w, o.x, o.y, o.z), world_from_body)) world_from_body.setIdentity();
+            world_from_body = world_from_ekf * world_from_body;
+            ang_vel_body << w.x, w.y, w.z;
+        } else if (imu_received) {
             Eigen::Quaterniond q(imu.orientation.w, imu.orientation.x, imu.orientation.y, imu.orientation.z);
             if (!corgi_force::body_rotation(q, world_from_body)) world_from_body.setIdentity();
             ang_vel_body << imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z;
@@ -377,6 +470,10 @@ int main(int argc, char **argv) {
                 }
                 pos << sim_pos.x, sim_pos.y, com_z - ground_z;
                 vel << sim_vel.x, sim_vel.y, sim_vel.z;
+                if (use_ekf) {  // body frame
+                    const auto &v = ekf.twist.twist.linear;
+                    vel = world_from_body * Eigen::Vector3d(v.x, v.y, v.z);
+                }
             } else {
                 RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 1000,
                     "state_source=sim_driver: no /tf base_link or sim/body/velocity yet, using legacy odometry");
@@ -412,7 +509,7 @@ int main(int argc, char **argv) {
         }
 
         mpc.update_model(yaw, r);
-        Eigen::VectorXd force = mpc.step(x, x_ref, in_stance);
+        Eigen::VectorXd force = mpc.step(x, x_ref, loaded);
         if (!mpc.solved) {
             RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 1000, "MPC did not converge, holding the previous forces");
         }
