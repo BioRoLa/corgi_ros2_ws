@@ -7,6 +7,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 
+#include "sim/EncoderRates.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include <geometry_msgs/msg/vector3.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
@@ -139,6 +140,10 @@ private:
     bool position_received_    = false;
     bool velocity_received_    = false;
     bool is_triggered_         = false;
+
+    // Simulation: motor speeds and gyro from the change of the angles (EncoderRates.hpp)
+    bool rates_from_angles_    = false;
+    sim::EncoderRates encoder_rates_;
 
     // ============================================================
     // IMU timestamp tracking (for dynamic ESEKF dt)

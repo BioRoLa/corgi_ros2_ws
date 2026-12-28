@@ -9,6 +9,7 @@ ament_target_dependencies(walk_closed
   rclcpp
   std_msgs
   geometry_msgs
+  nav_msgs
   tf2_msgs
   corgi_msgs
   corgi_utils

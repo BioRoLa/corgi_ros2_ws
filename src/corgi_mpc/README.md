@@ -13,6 +13,9 @@ Start the simulator (or the real robot's motor driver) first, then:
 # Simulation, Webots ground-truth position and velocity (use this one)
 ros2 launch corgi_mpc walk_closed.launch.py environment:=sim state_source:=sim_driver
 
+# Simulation, estimated state (ES-EKF) and measured contact (GMO); tested in Isaac Sim
+ros2 launch corgi_mpc walk_closed.launch.py environment:=sim state_source:=esekf contact:=gmo
+
 # Simulation, legacy odometry (flips over: see Known behaviour)
 ros2 launch corgi_mpc walk_closed.launch.py environment:=sim
 
@@ -26,23 +29,53 @@ The robot unfolds from wheel mode over 3 s, then waits for the trigger:
 ros2 topic pub -r 20 /trigger corgi_msgs/msg/TriggerStamped "{enable: true}"
 ```
 
+Trigger only after `[corgi_mpc]: Waiting for trigger ...`. With `esekf` or `gmo`
+`corgi_leg_odom` prints the same words much earlier: a trigger while the legs
+still unfold drops the robot off its support box and spoils the estimator's
+start. The robot has to stand still until the trigger.
+
+For Isaac Sim start the simulator like this (each command in its own terminal,
+with `install/setup.bash` or `setup.zsh` sourced):
+
+```bash
+ros2 launch ~/corgi_ws/corgi_isaac/ros2/corgi_isaac.launch.py support_box:=true
+```
+
 The launch file starts `force_estimation_node`, `force_control_node` and
 `walk_closed`; with `state_source:=odom_legacy` also legacy odometry
-(`corgi_odometry_legacy`, `corgi_z_position_legacy`), and on the real robot
-also `corgi_imu`'s `imu_node`.
+(`corgi_odometry_legacy`, `corgi_z_position_legacy`), with
+`state_source:=esekf` or `contact:=gmo` also `corgi_odometry`'s
+`corgi_leg_odom`, and on the real robot also `corgi_imu`'s `imu_node`.
 
 | Argument | Default | Use |
 |---|---|---|
 | `environment` | `sim` | `sim` or `real` |
-| `state_source` | `odom_legacy` | `odom_legacy`, or `sim_driver` (simulation only) |
+| `state_source` | `odom_legacy` | `odom_legacy`, `sim_driver` or `esekf` (the last two simulation only) |
+| `contact` | `timing` | `timing`, `sim` or `gmo` (the last two simulation only): the parameter `contact_source` |
+| `position` | `state` | `state`, or `sim` with `state_source:=esekf`: x, y and height from the simulator, for stairs (`position_source`) |
 | `use_sim_time` | `auto` | follows `environment` |
-| `stair` | `none` | `hXX_dYY`: body reference for corgi_sim's `Corgi_ABAD_stair_hXX_dYY.wbt`; needs `sim_driver` |
+| `stair` | `none` | `hXX_dYY`: body reference for corgi_sim's `Corgi_ABAD_stair_hXX_dYY.wbt`; needs the true position (`sim_driver`, or `position:=sim`) |
 | `params_file` | empty | YAML with `walk_closed` parameters, under `corgi_mpc: ros__parameters:` |
 
 `state_source:=sim_driver` reads `/tf` (`odom` to `base_link`) and
 `sim/body/velocity` from the corgi_sim driver. The Webots floor is not at
 z = 0, so the controller locates it once, from the leg kinematics at the first
 MPC step while all four feet are down.
+
+`state_source:=esekf` takes attitude, body rates, velocity and x, y from
+corgi_odometry's ES-EKF (`/ekf`) and the body height from the standing legs
+(`height_estimator.hpp`), nothing from the simulator's truth. x and y drift (some
+10 cm in 20 s); the MPC does not weight them. The height assumes level ground
+under the standing feet. The launch file starts `corgi_leg_odom` with
+`config:=sim_abad` and motor speeds taken from the angles.
+
+`contact:=gmo` adds corgi_odometry's measured contact to the gait's schedule
+(`measured_contact.hpp`): a landing leg gets force from the MPC once it touches
+(or after 150 ms), and a swinging leg that touches early becomes a stance leg.
+Lift-off stays on the schedule. `mpc/contact` publishes the legs the MPC uses.
+
+The walk does not start on an estimate older than 50 ms, and ends (all feet
+down, then standing) when it gets older than 100 ms.
 
 ## Open loop (walk_open)
 
@@ -87,7 +120,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `step_length` | 0.3 | hip travel per gait cycle (m) |
 | `step_height` | 0.04 | swing height (m), see the corgi_walk README |
 | `swing_height_stair` | `step_height` | swing apex above lift-off (m) for blind stair walking, at most stand height - 0.145; the default leaves the gait unchanged |
-| `contact_source` | `timing` | touchdown by WalkGait's schedule only (as before), or `sim`: contact events from `sim_contact_topic` (launch argument `contact:=sim`) |
+| `contact_source` | `timing` | touchdown by WalkGait's schedule only (as before), or `sim`: contact events from `sim_contact_topic` (launch argument `contact:=sim`), or `gmo`: the schedule with corgi_odometry's contact on top, also for `plan.file` |
 | `sim_contact_topic` | `sim/leg_contact` | simulator ground-truth contact (`corgi_msgs/SimLegContactStamped`) |
 | `contact.early_ratio` | 0.5 | swing fraction before which contact is ignored (lift-off); later contact starts the stance at once |
 | `contact.search_speed` | 0.2 | m/s the foot moves down after a planned touchdown without contact; 0.05 tested in Isaac Sim, 0.1 and 0.2 make the robot fall there |
@@ -110,7 +143,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `stair.phase_gain` | 0 (off) | 1/m; stance legs speed up by this much per metre the body lags, so each cycle covers one tread (needs `step_length` = tread). 20 tested |
 | `max_theta` | 0 (off) | deg; largest theta commanded while walking. There is no mechanical stop |
 | `stair.start_x` | 0 (floor) | start standing on the stair with the body near this world x, tilted with it; the simulator must spawn the robot there (corgi_isaac `world:=stairs_mid`) |
-| `plan.file` | "" (off) | play back a stair gait cycle found offline (corgi_walk `plans/*.plan`) instead of planning with `WalkGait`; needs `state_source:=sim_driver`, timing contact, `step_length` = tread. Sets riser and tread; `stair.start_x` is where to start. See corgi_walk's README |
+| `plan.file` | "" (off) | play back a stair gait cycle found offline (corgi_walk `plans/*.plan`) instead of planning with `WalkGait`; needs the true position (`state_source:=sim_driver`, or `esekf` with `position:=sim`), `timing` or `gmo` contact, `step_length` = tread. Sets riser and tread; `stair.start_x` is where to start. See corgi_walk's README |
 | `plan.track` | 2.0 | plan playback: extra body shift per metre of shortfall |
 | `fall.max_tilt` | 45 | roll or pitch (deg) past which the walk stops |
 | `fall.hold_scale` | 0.0 | swing gains applied to the legs after a fall (0: limp) |
@@ -173,6 +206,19 @@ commanded):
 
 \* Only with a 3D-foot height estimate in `corgi_z_position_legacy`, which is
 not on this branch (see below). Use `state_source:=sim_driver` in simulation.
+
+Isaac Sim, flat ground, default parameters, 2026-12-29:
+
+| `state_source`, `contact` | Distance | Roll | Pitch | Body height range | Torque rms | Stance leg jitter (> 10 Hz) |
+|---|---|---|---|---|---|---|
+| `sim_driver`, `timing` | 1.80 m | −1.5° to +1.1° | −0.5° to +2.9° | 12 mm | 6.2 N·m | 0.42° to 0.48° |
+| `esekf`, `gmo` | 1.92 m | −1.1° to +0.6° | −0.4° to +2.7° | 13 mm | 6.5 N·m | 0.11° to 0.26° |
+| `sim_driver`, `timing`, b 100 | 1.91 m | −1.2° to +0.6° | −0.4° to +3.3° | 10 mm | 6.4 N·m | 0.53° to 0.55° |
+| `esekf`, `gmo`, b 100 | 1.96 m | −1.8° to +0.7° | −0.2° to +3.4° | 11 mm | 6.5 N·m | 0.08° to 0.18° |
+
+b 100: `stance.b*` and `swing.b*` at 100. The estimated state shakes less than the
+true one because it reaches the MPC fresh; the other state topics still have a
+queue of 10 and are about 10 ms old when used. The simulated IMU has no noise.
 
 Known behaviour:
 
