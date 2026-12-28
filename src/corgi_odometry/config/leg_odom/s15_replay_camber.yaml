@@ -69,6 +69,8 @@ zupt:
 # ContactMap's 17 deg leg-mode domain)
 # ─────────────────────────────────────────────────────────────────
 kinematics:
+  # Recorded before CONVENTIONS.md: beta of the right legs (B, C) is mirrored
+  right_beta_flipped: true
   camber_enabled: true
   wheel_mode: true
   wheel_theta_max_deg: 20.0

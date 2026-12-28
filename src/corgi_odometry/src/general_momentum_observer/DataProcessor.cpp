@@ -2,9 +2,10 @@
 #include "common/Config.hpp"
 #include <cmath>
 
-DataProcessor::DataProcessor(double dt, double encoder_cutoff_freq)
+DataProcessor::DataProcessor(double dt, double encoder_cutoff_freq, bool right_beta_flipped)
     : dt_(dt)
     , low_pass_alpha_(1.0 - std::exp(-2.0 * M_PI * encoder_cutoff_freq * dt_))
+    , right_sign_(right_beta_flipped ? -1.0 : 1.0)
 {
 }
 
@@ -43,12 +44,12 @@ DataProcessor::ProcessedData DataProcessor::process_record(const RawRecord& data
     result.q(2) = roll;
     result.q(3) = pitch;
 
-    // Leg joint angles (theta→Rm, right-side beta negated)
+    // Leg joint angles (theta→Rm; beta has the same sign on every leg)
     result.q(4)  =  data.state_beta_a;
     result.q(5)  =  cal_theta_to_Rm(data.state_theta_a);
-    result.q(6)  = -data.state_beta_b;
+    result.q(6)  = right_sign_ * data.state_beta_b;
     result.q(7)  =  cal_theta_to_Rm(data.state_theta_b);
-    result.q(8)  = -data.state_beta_c;
+    result.q(8)  = right_sign_ * data.state_beta_c;
     result.q(9)  =  cal_theta_to_Rm(data.state_theta_c);
     result.q(10) =  data.state_beta_d;
     result.q(11) =  cal_theta_to_Rm(data.state_theta_d);
@@ -62,10 +63,10 @@ DataProcessor::ProcessedData DataProcessor::process_record(const RawRecord& data
     double beta_a_dot  = ( data.state_vel_r_a + data.state_vel_l_a) / 2.0;
     double theta_b_dot = (-data.state_vel_r_b + data.state_vel_l_b) / 2.0;
     double beta_b_dot  = ( data.state_vel_r_b + data.state_vel_l_b) / 2.0;
-    beta_b_dot = -beta_b_dot;
+    beta_b_dot *= right_sign_;
     double theta_c_dot = (-data.state_vel_r_c + data.state_vel_l_c) / 2.0;
     double beta_c_dot  = ( data.state_vel_r_c + data.state_vel_l_c) / 2.0;
-    beta_c_dot = -beta_c_dot;
+    beta_c_dot *= right_sign_;
     double theta_d_dot = (-data.state_vel_r_d + data.state_vel_l_d) / 2.0;
     double beta_d_dot  = ( data.state_vel_r_d + data.state_vel_l_d) / 2.0;
 
@@ -90,9 +91,9 @@ DataProcessor::ProcessedData DataProcessor::process_record(const RawRecord& data
 
     result.tau(0) =  torque_beta_a;
     result.tau(1) =  F_Rm_a;
-    result.tau(2) = -torque_beta_b;
+    result.tau(2) = right_sign_ * torque_beta_b;
     result.tau(3) =  F_Rm_b;
-    result.tau(4) = -torque_beta_c;
+    result.tau(4) = right_sign_ * torque_beta_c;
     result.tau(5) =  F_Rm_c;
     result.tau(6) =  torque_beta_d;
     result.tau(7) =  F_Rm_d;
@@ -156,9 +157,9 @@ DataProcessor::ProcessedData DataProcessor::process_realtime_data(
     // Leg joint angles - Convert theta to Rm
     result.q(4) = beta_a;
     result.q(5) = cal_theta_to_Rm(theta_a);
-    result.q(6) = -beta_b;  // RF needs negation
+    result.q(6) = right_sign_ * beta_b;
     result.q(7) = cal_theta_to_Rm(theta_b);
-    result.q(8) = -beta_c;  // RH needs negation
+    result.q(8) = right_sign_ * beta_c;
     result.q(9) = cal_theta_to_Rm(theta_c);
     result.q(10) = beta_d;
     result.q(11) = cal_theta_to_Rm(theta_d);
@@ -171,11 +172,11 @@ DataProcessor::ProcessedData DataProcessor::process_realtime_data(
     
     double theta_b_dot = (- motor_state.module_b.velocity_r + motor_state.module_b.velocity_l) / 2.0;
     double beta_b_dot = (motor_state.module_b.velocity_r + motor_state.module_b.velocity_l) / 2.0;
-    beta_b_dot = -beta_b_dot;  // RF beta velocity needs negation
+    beta_b_dot *= right_sign_;
     
     double theta_c_dot = (- motor_state.module_c.velocity_r + motor_state.module_c.velocity_l) / 2.0;
     double beta_c_dot = (motor_state.module_c.velocity_r + motor_state.module_c.velocity_l) / 2.0;
-    beta_c_dot = -beta_c_dot;  // RH beta velocity needs negation
+    beta_c_dot *= right_sign_;
     
     double theta_d_dot = (- motor_state.module_d.velocity_r + motor_state.module_d.velocity_l) / 2.0;
     double beta_d_dot = (motor_state.module_d.velocity_r + motor_state.module_d.velocity_l) / 2.0;
@@ -214,9 +215,9 @@ DataProcessor::ProcessedData DataProcessor::process_realtime_data(
     // Joint torques in generalized coordinates
     result.tau(0) = torque_beta_a;
     result.tau(1) = F_Rm_a;
-    result.tau(2) = -torque_beta_b;  // RF beta torque needs negation
+    result.tau(2) = right_sign_ * torque_beta_b;
     result.tau(3) = F_Rm_b;
-    result.tau(4) = -torque_beta_c;  // RH beta torque needs negation
+    result.tau(4) = right_sign_ * torque_beta_c;
     result.tau(5) = F_Rm_c;
     result.tau(6) = torque_beta_d;
     result.tau(7) = F_Rm_d;

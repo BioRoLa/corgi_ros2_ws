@@ -38,4 +38,6 @@ offline:
 gt_velocity_lpf_cutoff: 10.0
 
 kinematics:
+  # Recorded before CONVENTIONS.md: beta of the right legs (B, C) is mirrored
+  right_beta_flipped: true
   camber_enabled: true

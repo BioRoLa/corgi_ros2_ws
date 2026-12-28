@@ -58,6 +58,8 @@ gt_velocity_lpf_cutoff: 10.0
 # Kinematics — Stage 1.5 camber correction (ACTIVE here)
 # ─────────────────────────────────────────────────────────────────
 kinematics:
+  # Recorded before CONVENTIONS.md: beta of the right legs (B, C) is mirrored
+  right_beta_flipped: true
   camber_enabled: true
   # calibrated: rim radius = rolling_radius_calibrated (sim, roll, kp 500)
   radius_mode: calibrated

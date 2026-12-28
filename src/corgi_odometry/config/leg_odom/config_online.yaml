@@ -82,6 +82,8 @@ zupt:
 # gamma_signs order A/B/C/D = LF/RF/RH/LH.
 # ─────────────────────────────────────────────────────────────────
 kinematics:
+  # true only for recordings from before CONVENTIONS.md (beta of B, C mirrored)
+  right_beta_flipped: false
   camber_enabled: false
   radius_mode: legacy
   # wheel_mode: closed-wheel contact path when a leg's theta is below
