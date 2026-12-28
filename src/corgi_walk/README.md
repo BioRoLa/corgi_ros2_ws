@@ -284,11 +284,15 @@ speed and static torque. The limits are soft: read the summary line it prints
 (also the first line of the `.plan` file).
 
 ```bash
-ros2 run corgi_walk optimize_stair_plan 0.09 0.30 stair_9x30.plan 0.05 145 40 0.045 0.15 15 40
+ros2 run corgi_walk optimize_stair_plan 0.09 0.30 stair_9x30.plan 0.05 145 30 0.045 0.15 13 50 31 11 0.035
 ros2 run corgi_walk optimize_stair_plan --start stair_9x30.plan 1.05 1.9   # spawn x,z,pitch
 ```
 
 `stair_plan.hpp` has the plan and the leg poses; `walk_closed` plays it back
-with `plan.file`. Isaac Sim, starting on the stair, known geometry, 50 s, one
-run each: 6x30, 9x30 and 12x25 cm climbed; 9x25 stumbled on the way.
+with `plan.file`. The last argument is the swing clearance: with the default
+15 mm the foot skimmed the tread edge, touched down up to 0.3 s early with the
+leg still extending, and 9x25 fell. 9x25 and 9x30 are refined from the earlier
+plans with 35 mm (`FROM=old.plan STARTS=24`). Isaac Sim, starting on the stair,
+known geometry, 50 s, stance.b* 100, one run each: 6x30, 9x25 and 9x30 cm
+climbed (12x25 with stance.b* 200, before that).
 Not for the robot yet: legs reach 150 deg, and there is no mechanical stop.

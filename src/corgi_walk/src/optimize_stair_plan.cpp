@@ -1,6 +1,8 @@
 // Offline: find a periodic gait cycle for a stair (stair_plan.hpp).
-//   optimize_stair_plan RISER TREAD OUT.plan [speed=0.05] [cap=145] [floor=30] [margin=0.045] [calm=0.15] [gamma=13] [load=50] [roll=31] [torque=11]
+//   optimize_stair_plan RISER TREAD OUT.plan [speed=0.05] [cap=145] [floor=30] [margin=0.045] [calm=0.15] [gamma=13] [load=50] [roll=31] [torque=11] [clearance=0.015]
 //   optimize_stair_plan --start PLAN FIRST_RISER START_X    (spawn x,z,pitch)
+// Environment: STARTS=n starting points, FROM=PLAN start from (and stay near) a plan
+// of the same stair, VERBOSE=1.
 // Soft-constrained least squares (hinge residuals), Levenberg-Marquardt with a
 // numerical Jacobian, from several starting points. Prints the limits the best
 // plan keeps, checked again on a finer grid.
@@ -19,7 +21,7 @@ constexpr double kDeg = M_PI / 180.0, kG = 9.81, kWeight = 31.04 * kG;
 struct Limits {
     double theta_min = 30 * kDeg, theta_max = 145 * kDeg;
     double margin = 0.045;         // m, ZMP inside the support polygon
-    double clearance = 0.015;      // m, wheel to stair in the middle of a swing
+    double clearance = 0.015;      // m, wheel to stair in a swing, all but its first and last fifth
     double face = 0.006;           // m, standing wheel to the next riser
     double edge = 0.015;           // m, contact behind the edge of its tread
     double roll = 31 * kDeg;       // foot arc ends at 40 deg
@@ -44,7 +46,7 @@ struct Rim {
 };
 
 struct Report {
-    double theta_min = 1e9, theta_max = 0, margin = 1e9, cut = 0, clear = 1e9, edge = 1e9, roll = 0, speed = 0, torque = 0, gamma = 0, load = 0, least = 1e9, off = 0;
+    double theta_min = 1e9, theta_max = 0, margin = 1e9, over = 1e9, cut = 0, clear = 1e9, edge = 1e9, roll = 0, speed = 0, torque = 0, gamma = 0, load = 0, least = 1e9, off = 0;
     double tilt_lo = 9, tilt_hi = -9, sway_x = 0, sway_y = 0, sway_z = 0;
 };
 
@@ -123,6 +125,17 @@ struct Problem {
                     double cut = -1.0;
                     for (const auto& r : rim.p[t]) cut = std::max(cut, inside(hx + r[0] * cb - r[1] * sb, hz + r[0] * sb + r[1] * cb, 0.0));
                     rep->cut = std::max(rep->cut, cut);
+                    if (l.swinging && l.s > 0.2 && l.s < 0.8) {
+                        // Largest growth of the stair that still misses the wheel.
+                        double lo = 0.0, hi = 0.1;
+                        for (int it = 0; it < 8; ++it) {
+                            const double mid = 0.5 * (lo + hi);
+                            double hit = -1.0;
+                            for (const auto& r : rim.p[t]) hit = std::max(hit, inside(hx + r[0] * cb - r[1] * sb, hz + r[0] * sb + r[1] * cb, mid));
+                            (hit > 0.0 ? hi : lo) = mid;
+                        }
+                        rep->over = std::min(rep->over, lo);
+                    }
                 }
                 // Come down on the foothold, not back onto it: the foot may land early.
                 double off = 0.0;
@@ -294,6 +307,7 @@ int main(int argc, char** argv) {
     lim.load_min = arg(10, 50);
     lim.roll = arg(11, 31) * kDeg;
     lim.torque = arg(12, 11);
+    lim.clearance = arg(13, 0.015);
     std::vector<std::future<std::pair<double, StairPlan>>> jobs;
     const int starts = std::getenv("STARTS") ? std::atoi(std::getenv("STARTS")) : 12;
     for (int s = 0; s < starts; ++s)
@@ -304,6 +318,13 @@ int main(int argc, char** argv) {
             p.plan.tread = std::atof(argv[2]);
             p.plan.period = p.plan.tread / arg(4, 0.05);
             p.initial(static_cast<double>(s) / starts, rng);
+            if (const char* from = std::getenv("FROM")) {  // refine a plan of this stair
+                const StairPlan old = load_stair_plan(from);
+                p.plan.step = old.step;
+                p.plan.v = p.start = old.v;
+                std::normal_distribution<double> noise(0.0, 0.3 * std::min(s, 20) / 20.0);
+                for (int j = 0; j < StairPlan::kVars; ++j) p.plan.v[j] += noise(rng) * p.scale[j];
+            }
             p.solve(60, 40);
             p.solve(120, 40);
             const double c = p.solve(240, 40);
@@ -321,8 +342,8 @@ int main(int argc, char** argv) {
     Report rep;
     check.evaluate(plan, 1200, [](double) {}, &rep);
     char note[500];
-    std::snprintf(note, sizeof note, "%.0fx%.0f cost %.3f theta %.0f..%.0f deg, ZMP margin %.1f cm, wheel in stair %.1f mm, edge %.1f cm, overshoot %.1f cm, roll %.0f deg, motor %.0f deg/s, torque %.1f N m, load %.0f..%.0f N, gamma %.0f deg, hip height %.3f, tilt %.1f..%.1f deg, body x +-%.1f y +-%.1f z +-%.1f cm",
-                  plan.riser * 100, plan.tread * 100, best, rep.theta_min / kDeg, rep.theta_max / kDeg, rep.margin * 100, rep.cut * 1000, rep.edge * 100, rep.off * 100,
+    std::snprintf(note, sizeof note, "%.0fx%.0f cost %.3f theta %.0f..%.0f deg, ZMP margin %.1f cm, wheel in stair %.1f mm, swing gap %.0f mm, edge %.1f cm, overshoot %.1f cm, roll %.0f deg, motor %.0f deg/s, torque %.1f N m, load %.0f..%.0f N, gamma %.0f deg, hip height %.3f, tilt %.1f..%.1f deg, body x +-%.1f y +-%.1f z +-%.1f cm",
+                  plan.riser * 100, plan.tread * 100, best, rep.theta_min / kDeg, rep.theta_max / kDeg, rep.margin * 100, rep.cut * 1000, rep.over * 1000, rep.edge * 100, rep.off * 100,
                   rep.roll / kDeg, rep.speed / kDeg, rep.torque, rep.least, rep.load, rep.gamma / kDeg, plan.z0() - plan.x0() / plan.tread * plan.riser - plan.riser / 2, rep.tilt_lo / kDeg, rep.tilt_hi / kDeg,
                   rep.sway_x * 100, rep.sway_y * 100, rep.sway_z * 100);
     std::puts(note);

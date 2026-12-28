@@ -66,6 +66,29 @@ TEST_P(StoredPlan, StartsWithAllFeetDown) {
 INSTANTIATE_TEST_SUITE_P(Plans, StoredPlan, ::testing::Values("stair_6x30.plan", "stair_9x30.plan", "stair_9x25.plan", "stair_12x25.plan"),
                          [](const auto& info) { std::string s = info.param; return s.substr(6, s.find('.') - 6); });
 
+// A wheel skimming the tread catches its edge when the body sags: 9x25 fell with 14 mm.
+TEST(StairPlanClearance, SteepStairsSwingWellAboveTheTread) {
+    for (const char* name : {"stair_9x25.plan", "stair_9x30.plan"}) {
+        const StairPlan plan = load_stair_plan(std::string(PLAN_DIR) + "/" + name);
+        LegModel leg(true);
+        const StairPlanKinematics kin(leg);
+        for (int i = 0; i < 4; ++i)
+            for (double s = 0.6; s < 0.801; s += 0.02) {
+                const double phase = plan.lift(i) + s * plan.swing();
+                const auto hip = StairPlan::hip(plan.body(phase), i);
+                const auto q = stair_plan_pose(plan, kin, i, phase);
+                leg.forward(q.theta, 0.0);
+                const double c = std::cos(q.beta), d = std::sin(q.beta), hz = q.centre_z + kin.length(q.theta) * c;
+                double gap = 1.0;
+                for (int k = 0; k < 360; ++k) {
+                    const auto r = leg.rim_point(-180.0 + k);
+                    gap = std::min(gap, hz + r[0] * d + r[1] * c - plan.terrain(hip[0] + r[0] * c - r[1] * d));
+                }
+                EXPECT_GT(gap, 0.028) << name << " leg " << i << " s " << s;
+            }
+    }
+}
+
 TEST(StairPlanTracker, LandingLegAllowsForTheBodyAndBlends) {
     StairPlanTracker t;
     std::array<double, 2> last{};
