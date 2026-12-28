@@ -289,8 +289,9 @@ def generate_launch_description():
         DeclareLaunchArgument("apex_vx_star", default_value="0.3106"),
         DeclareLaunchArgument("apex_h_star", default_value="0.2886"),
         DeclareLaunchArgument("apex_beta_limit", default_value="0.06981"),  # 4 deg
-        # /sim/base_odom is GROUND TRUTH -- sim only. /ekf needs corgi_fusion_node,
-        # which the campaign harness does not launch. See log S138.
+        # /sim/base_odom is GROUND TRUTH -- sim only. /ekf is published by
+        # corgi_leg_odom (corgi_odometry's inner ES-EKF), which the campaign
+        # harness does not launch. See log S138.
         DeclareLaunchArgument("apex_odom_topic", default_value="/sim/base_odom"),
         # Apex differential camber (log S267): the deadbeat's SECOND input,
         # K's lam_l row at the S263 plant orbit, held per stride, applied

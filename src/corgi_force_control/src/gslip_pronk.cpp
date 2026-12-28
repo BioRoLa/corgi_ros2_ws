@@ -1458,7 +1458,8 @@ GslipPronkNode::GslipPronkNode()
     // runs INERT while announcing itself -- which is exactly what happened for
     // ten Webots runs (log S138).
     if ((apex_fb_gain_ != 0.0 || apex_dc_gain_ != 0.0) && !ekf_sub_) {
-        // WHICH TOPIC. /ekf is published by corgi_fusion_node, which the
+        // WHICH TOPIC. /ekf is published by corgi_leg_odom (corgi_odometry's
+        // inner ES-EKF; corgi_fusion_node only consumes it), which the
         // menger_acker campaign harness does NOT launch -- it starts only
         // Corgi_launch.py and gslip_pronk.launch.py. So on /ekf this channel
         // starves in every campaign run, which is how it managed ten inert
