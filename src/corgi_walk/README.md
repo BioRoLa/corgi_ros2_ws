@@ -280,19 +280,32 @@ This package is used by:
 `optimize_stair_plan` finds one periodic gait cycle up a regular stair: body
 path, footholds, swing timing and swing paths together, by least squares with
 penalties on leg range, foot arc, tipping margin, wheel against stair, motor
-speed and static torque. The limits are soft: read the summary line it prints
-(also the first line of the `.plan` file).
+speed and static torque. One setting serves all sizes: each limit has a value
+to keep and some extra room that is wanted where the stair allows it. 192
+starting points, the best nudged and solved again; about 15 s per stair.
 
 ```bash
-ros2 run corgi_walk optimize_stair_plan 0.09 0.30 stair_9x30.plan 0.05 145 30 0.045 0.15 13 50 31 11 0.035
-ros2 run corgi_walk optimize_stair_plan --start stair_9x30.plan 1.05 1.9   # spawn x,z,pitch
+ros2 run corgi_walk optimize_stair_plan 0.075 0.28 stair_7p5x28.plan           # riser, tread (m)
+ros2 run corgi_walk optimize_stair_plan --start stair_7p5x28.plan 1.05 1.9     # spawn x,z,pitch
 ```
 
+The limits are soft. The summary line (first line of the `.plan` file) says how
+well they are kept: `OK`, `MARGINAL` or `OVER_LIMITS` (riser x tread in cm):
+
+| riser | 25 | 28 | 30 | 35 |
+|---|---|---|---|---|
+| 3 | OK | OK | OK | OK |
+| 6 | OK | OK | OK | OK |
+| 7.5 | OK | OK | MARGINAL | MARGINAL |
+| 9 | OK | OVER_LIMITS | OVER_LIMITS | OVER_LIMITS |
+| 12 | OVER_LIMITS | OVER_LIMITS | OVER_LIMITS | OVER_LIMITS |
+
 `stair_plan.hpp` has the plan and the leg poses; `walk_closed` plays it back
-with `plan.file`. The last argument is the swing clearance: with the default
-15 mm the foot skimmed the tread edge, touched down up to 0.3 s early with the
-leg still extending, and 9x25 fell. 9x25 and 9x30 are refined from the earlier
-plans with 35 mm (`FROM=old.plan STARTS=24`). Isaac Sim, starting on the stair,
-known geometry, 50 s, stance.b* 100, one run each: 6x30, 9x25 and 9x30 cm
-climbed (12x25 with stance.b* 200, before that).
-Not for the robot yet: legs reach 150 deg, and there is no mechanical stop.
+with `plan.file`. Isaac Sim, starting on the stair, known geometry, 50 s,
+stance.b* 100, one run each: 6x30, 7.5x28, 7.5x35, 9x25 and 9x30 climbed, roll
+within 1.5 deg (7.5x28 and 7.5x35 were never tuned for). `stair_12x25.plan` is
+from an earlier, hand-set version and climbed with stance.b* 200; a 12x25 plan
+from the common setting fell. What the runs taught the planner: a swinging foot
+14 mm above the tread caught its edge (9x25), and a standing wheel that rolled
+against the next riser pushed the body back (7.5x28).
+Not for the robot yet: legs reach 142-152 deg, and there is no mechanical stop.

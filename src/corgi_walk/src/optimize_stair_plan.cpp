@@ -1,7 +1,7 @@
 // Offline: find a periodic gait cycle for a stair (stair_plan.hpp).
-//   optimize_stair_plan RISER TREAD OUT.plan [speed=0.05] [cap=145] [floor=30] [margin=0.045] [calm=0.15] [gamma=13] [load=50] [roll=31] [torque=11] [clearance=0.015]
+//   optimize_stair_plan RISER TREAD OUT.plan [speed=0.05] [cap=140] [floor=30] [margin=0.045] [calm=0.15] [gamma=13] [load=50] [roll=31] [torque=11] [clearance=0.025]
 //   optimize_stair_plan --start PLAN FIRST_RISER START_X    (spawn x,z,pitch)
-// Environment: STARTS=n starting points, FROM=PLAN start from (and stay near) a plan
+// Environment: STARTS=n starting points (192), ROUNDS=n of nudging the best (3), WANT=weight of the wanted extra room (0.2), FROM=PLAN start from (and stay near) a plan
 // of the same stair, VERBOSE=1.
 // Soft-constrained least squares (hinge residuals), Levenberg-Marquardt with a
 // numerical Jacobian, from several starting points. Prints the limits the best
@@ -9,8 +9,10 @@
 #include <Eigen/Dense>
 #include <cstdio>
 #include <cstdlib>
-#include <future>
+#include <atomic>
+#include <functional>
 #include <random>
+#include <thread>
 
 #include "corgi_walk/stair_plan.hpp"
 
@@ -19,10 +21,10 @@ namespace {
 constexpr double kDeg = M_PI / 180.0, kG = 9.81, kWeight = 31.04 * kG;
 
 struct Limits {
-    double theta_min = 30 * kDeg, theta_max = 145 * kDeg;
+    double theta_min = 30 * kDeg, theta_max = 140 * kDeg;
     double margin = 0.045;         // m, ZMP inside the support polygon
-    double clearance = 0.015;      // m, wheel to stair in a swing, all but its first and last fifth
-    double face = 0.006;           // m, standing wheel to the next riser
+    double clearance = 0.025;      // m, wheel to stair in a swing, all but its first and last fifth
+    double face = 0.012;           // m, standing wheel to the next stair (riser and tread edge)
     double edge = 0.015;           // m, contact behind the edge of its tread
     double roll = 31 * kDeg;       // foot arc ends at 40 deg
     double overshoot = 0.008;      // m, foot x off its touchdown in the last part of a swing
@@ -31,6 +33,10 @@ struct Limits {
     double gamma = 13 * kDeg;
     double load_min = 50.0;        // N on each of three standing legs
     double calm = 0.15;            // weight on body motion about the steady climb
+    // Wanted beyond the limits where the stair allows it, at a small weight, so
+    // that one setting suits easy and steep stairs.
+    double want = 0.2;
+    double more_theta = 10 * kDeg, more_margin = 0.015, more_clearance = 0.015, more_torque = 2.0, more_load = 15.0;
 };
 
 // Rim outline in the leg frame per theta.
@@ -43,10 +49,19 @@ struct Rim {
             for (int k = 0; k < kPoints; ++k) p[t][k] = leg.rim_point(-180.0 + 360.0 * k / kPoints);
         }
     }
+    // Interpolated: steps from degree to degree would stall the solver.
+    std::array<std::array<double, 2>, kPoints> at(double theta) const {
+        const double u = std::clamp(theta / kDeg - 17.0, 0.0, kTheta - 1.0 - 1e-9);
+        const int t = static_cast<int>(u);
+        std::array<std::array<double, 2>, kPoints> r;
+        for (int k = 0; k < kPoints; ++k)
+            for (int a = 0; a < 2; ++a) r[k][a] = p[t][k][a] + (u - t) * (p[t + 1][k][a] - p[t][k][a]);
+        return r;
+    }
 };
 
 struct Report {
-    double theta_min = 1e9, theta_max = 0, margin = 1e9, over = 1e9, cut = 0, clear = 1e9, edge = 1e9, roll = 0, speed = 0, torque = 0, gamma = 0, load = 0, least = 1e9, off = 0;
+    double theta_min = 1e9, theta_max = 0, margin = 1e9, over = 1e9, next = 1e9, cut = 0, clear = 1e9, edge = 1e9, roll = 0, speed = 0, torque = 0, gamma = 0, load = 0, least = 1e9, off = 0;
     double tilt_lo = 9, tilt_hi = -9, sway_x = 0, sway_y = 0, sway_z = 0;
 };
 
@@ -71,6 +86,7 @@ struct Problem {
     template <class Add>
     void evaluate(const StairPlan& p, int n, Add&& add, Report* rep) const {
         auto hinge = [&](double excess, double unit, double weight) { add(excess > 0.0 ? weight * excess / unit : 0.0); };
+        auto wanted = [&](double excess, double more) { hinge(excess + more, more, lim.want); };
         std::array<double, 8> last{};
         std::array<double, 8> first{};
         for (int k = 0; k <= n; ++k) {
@@ -89,6 +105,7 @@ struct Problem {
                 feet[i] = {q.centre_x, StairPlan::side(i) * (StairPlan::foot_y + lateral)};
                 hinge(lim.theta_min - q.theta, 2 * kDeg, 1.0);
                 hinge(q.theta - lim.theta_max, 2 * kDeg, 1.0);
+                wanted(q.theta - lim.theta_max, lim.more_theta);
                 add(0.02 * (q.theta - 90 * kDeg) / (30 * kDeg));
                 hinge(std::abs(q.gamma) - lim.gamma, 2 * kDeg, 1.0);
                 // Motor speed, body pitch included.
@@ -98,32 +115,39 @@ struct Problem {
                     if (k == 0) first[2 * i + m] = phi[m];
                     else {
                         const double w = std::abs(phi[m] - last[2 * i + m]) * n / p.period;
-                        hinge(w - lim.speed, 20 * kDeg, 0.5);
+                        hinge(w - lim.speed, 20 * kDeg, 1.0);
                         add(0.01 * w / lim.speed);
                         if (rep) rep->speed = std::max(rep->speed, w);
                     }
                     last[2 * i + m] = phi[m];
                 }
                 // Wheel against the stair.
-                const int t = std::clamp(static_cast<int>(std::lround(q.theta / kDeg - 17.0)), 0, Rim::kTheta - 1);
+                const auto outline = rim.at(q.theta);
                 const double hx = StairPlan::hip(b, i)[0], hz = q.centre_z + kin.length(std::min(q.theta, kin.hi)) * std::cos(q.beta);
                 const double cb = std::cos(q.beta), sb = std::sin(q.beta);
                 const double c = l.swinging ? lim.clearance * std::min(1.0, 5.0 * std::min(l.s, 1.0 - l.s)) : 0.0;
-                double deep = -1.0, face = -1.0;
-                for (const auto& r : rim.p[t]) {
+                const double c2 = l.swinging ? c * (lim.clearance + lim.more_clearance) / lim.clearance : 0.0;
+                double deep = -1.0, face = 1.0, near = -1.0;
+                for (const auto& r : outline) {
                     const double x = hx + r[0] * cb - r[1] * sb, z = hz + r[0] * sb + r[1] * cb;
                     deep = std::max(deep, inside(x, z, c));
-                    // Standing: keep off the next riser (points above the own tread only).
-                    if (!l.swinging && z > l.ground + 0.004) face = std::max(face, inside(x + lim.face, z, 0.0));
+                    if (l.swinging) near = std::max(near, inside(x, z, c2));
+                    // Standing: distance to the next stair, negative inside it.
+                    if (!l.swinging) {
+                        const double ahead = std::round(l.ground / p.riser) * p.tread - x, above = z - l.ground - p.riser;
+                        face = std::min(face, std::max(ahead, above) > 0.0 ? std::hypot(std::max(ahead, 0.0), std::max(above, 0.0)) : std::max(ahead, above));
+                    }
                 }
-                hinge(deep - 0.001, 0.003, 1.0);
-                hinge(face, 0.003, 1.0);
+                hinge(deep - 0.001, 0.003, l.swinging ? 2.0 : 1.0);
+                hinge(near, lim.more_clearance, lim.want);
+                hinge(lim.face - face, 0.004, 1.0);
+                if (rep) rep->next = std::min(rep->next, face);
                 if (rep) {
                     rep->theta_min = std::min(rep->theta_min, q.theta);
                     rep->theta_max = std::max(rep->theta_max, q.theta);
                     rep->gamma = std::max(rep->gamma, std::abs(q.gamma));
                     double cut = -1.0;
-                    for (const auto& r : rim.p[t]) cut = std::max(cut, inside(hx + r[0] * cb - r[1] * sb, hz + r[0] * sb + r[1] * cb, 0.0));
+                    for (const auto& r : outline) cut = std::max(cut, inside(hx + r[0] * cb - r[1] * sb, hz + r[0] * sb + r[1] * cb, 0.0));
                     rep->cut = std::max(rep->cut, cut);
                     if (l.swinging && l.s > 0.2 && l.s < 0.8) {
                         // Largest growth of the stair that still misses the wheel.
@@ -131,7 +155,7 @@ struct Problem {
                         for (int it = 0; it < 8; ++it) {
                             const double mid = 0.5 * (lo + hi);
                             double hit = -1.0;
-                            for (const auto& r : rim.p[t]) hit = std::max(hit, inside(hx + r[0] * cb - r[1] * sb, hz + r[0] * sb + r[1] * cb, mid));
+                            for (const auto& r : outline) hit = std::max(hit, inside(hx + r[0] * cb - r[1] * sb, hz + r[0] * sb + r[1] * cb, mid));
                             (hit > 0.0 ? hi : lo) = mid;
                         }
                         rep->over = std::min(rep->over, lo);
@@ -168,6 +192,7 @@ struct Problem {
                 margin = std::min(margin, (ey * (zmp[0] - f[0]) - ex * (zmp[1] - f[1])) / std::hypot(ex, ey) );
             }
             hinge(lim.margin - margin, 0.003, 1.0);
+            wanted(lim.margin - margin, lim.more_margin);
             // Static load and motor torque on three legs.
             double overload = 0.0, load = 0.0, least = 1e9;
             if (on.size() == 3) {
@@ -182,8 +207,10 @@ struct Problem {
                 }
             }
             hinge(overload - lim.torque, 1.0, 1.0);
+            wanted(overload - lim.torque, lim.more_torque);
             hinge(load - 210.0, 10.0, 1.0);
             hinge(lim.load_min - least, 5.0, 1.0);
+            if (on.size() == 3) wanted(lim.load_min - least, lim.more_load); else add(0.0);
             add(0.05 * overload / 10.0);
             // Calm body: little rocking about the steady climb.
             add(lim.calm * b.tilt_rate / (4 * kDeg));
@@ -299,7 +326,7 @@ int main(int argc, char** argv) {
     const StairPlanKinematics kin(leg);
     const Rim rim(leg);
     Limits lim;
-    lim.theta_max = arg(5, 145) * kDeg;
+    lim.theta_max = arg(5, 140) * kDeg;
     lim.theta_min = arg(6, 30) * kDeg;
     lim.margin = arg(7, 0.045);
     lim.calm = arg(8, 0.15);
@@ -307,43 +334,83 @@ int main(int argc, char** argv) {
     lim.load_min = arg(10, 50);
     lim.roll = arg(11, 31) * kDeg;
     lim.torque = arg(12, 11);
-    lim.clearance = arg(13, 0.015);
-    std::vector<std::future<std::pair<double, StairPlan>>> jobs;
-    const int starts = std::getenv("STARTS") ? std::atoi(std::getenv("STARTS")) : 12;
-    for (int s = 0; s < starts; ++s)
-        jobs.push_back(std::async(std::launch::async, [&, s] {
-            std::mt19937 rng(s);
-            Problem p{{}, lim, kin, rim, {}, {}};
-            p.plan.riser = std::atof(argv[1]);
-            p.plan.tread = std::atof(argv[2]);
-            p.plan.period = p.plan.tread / arg(4, 0.05);
-            p.initial(static_cast<double>(s) / starts, rng);
-            if (const char* from = std::getenv("FROM")) {  // refine a plan of this stair
-                const StairPlan old = load_stair_plan(from);
-                p.plan.step = old.step;
-                p.plan.v = p.start = old.v;
-                std::normal_distribution<double> noise(0.0, 0.3 * std::min(s, 20) / 20.0);
-                for (int j = 0; j < StairPlan::kVars; ++j) p.plan.v[j] += noise(rng) * p.scale[j];
-            }
-            p.solve(60, 40);
-            p.solve(120, 40);
-            const double c = p.solve(240, 40);
-            return std::make_pair(c / 240.0, p.plan);
-        }));
-    double best = 1e18;
-    StairPlan plan;
-    for (auto& j : jobs) {
-        const auto r = j.get();
-        if (std::getenv("VERBOSE")) std::printf("  start cost %.3f\n", r.first);
-        if (r.first < best) { best = r.first; plan = r.second; }
+    lim.clearance = arg(13, 0.025);
+    if (const char* w = std::getenv("WANT")) lim.want = std::atof(w);
+    const int starts = std::getenv("STARTS") ? std::atoi(std::getenv("STARTS")) : 192;
+    const char* from = std::getenv("FROM");
+    using Result = std::pair<double, StairPlan>;
+    // Runs job(0) .. job(n - 1), one thread per core; best first.
+    auto best_of = [](int n, const std::function<Result(int)>& job) {
+        std::vector<Result> all(n);
+        std::atomic<int> next{0};
+        std::vector<std::thread> pool;
+        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); ++t)
+            pool.emplace_back([&] { for (int k; (k = next++) < n;) all[k] = job(k); });
+        for (auto& t : pool) t.join();
+        std::stable_sort(all.begin(), all.end(), [](const Result& x, const Result& y) { return x.first < y.first; });
+        return all;
+    };
+    auto fresh = [&](int s) {
+        std::mt19937 rng(s);
+        Problem p{{}, lim, kin, rim, {}, {}};
+        p.plan.riser = std::atof(argv[1]);
+        p.plan.tread = std::atof(argv[2]);
+        p.plan.period = p.plan.tread / arg(4, 0.05);
+        p.initial(static_cast<double>(s) / starts, rng);
+        return p;
+    };
+    // Near a plan: same treads, everything else nudged.
+    auto near = [&](const StairPlan& old, int s, double spread) {
+        Problem p = fresh(s);
+        p.plan.step = old.step;
+        p.plan.v = p.start = old.v;
+        std::mt19937 rng(1000 + s);
+        std::normal_distribution<double> noise(0.0, spread);
+        if (s > 0) for (int j = 0; j < StairPlan::kVars; ++j) p.plan.v[j] += noise(rng) * p.scale[j];
+        return p;
+    };
+    auto finish = [](Problem p, int coarse) {
+        if (coarse) p.solve(60, coarse);
+        p.solve(120, 30);
+        const double c = p.solve(240, 30);
+        return Result(c / 240.0, p.plan);
+    };
+    // Many coarse starts, the best ones finished, then the best few nudged and solved again.
+    std::vector<Result> top;
+    if (from) {
+        const StairPlan old = load_stair_plan(from);
+        top = best_of(24, [&](int s) { return finish(near(old, s, 0.3), 0); });
+    } else {
+        top = best_of(starts, [&](int s) { Problem p = fresh(s); const double c = p.solve(60, 40); return Result(c / 60.0, p.plan); });
+        const std::vector<Result> coarse(top.begin(), top.begin() + std::min<size_t>(24, top.size()));
+        top = best_of(coarse.size(), [&](int s) { return finish(near(coarse[s].second, 0, 0.0), 0); });
     }
+    const int rounds = std::getenv("ROUNDS") ? std::atoi(std::getenv("ROUNDS")) : 3;
+    for (int round = 0; round < rounds; ++round) {
+        if (std::getenv("VERBOSE")) std::printf("  round %d: best %.3f, fourth %.3f\n", round, top[0].first, top[std::min<size_t>(3, top.size() - 1)].first);
+        const std::vector<Result> keep(top.begin(), top.begin() + std::min<size_t>(4, top.size()));
+        auto more = best_of(48, [&](int s) { return finish(near(keep[s % keep.size()].second, s + 1 + 48 * round, 0.5 + 0.5 * (s % 3)), 0); });
+        more.insert(more.end(), keep.begin(), keep.end());
+        std::stable_sort(more.begin(), more.end(), [](const Result& x, const Result& y) { return x.first < y.first; });
+        top = more;
+    }
+    const double best = top[0].first;
+    StairPlan plan = top[0].second;
     Problem check{plan, lim, kin, rim, {}, {}};
     check.scale.fill(1.0);
     Report rep;
     check.evaluate(plan, 1200, [](double) {}, &rep);
-    char note[500];
-    std::snprintf(note, sizeof note, "%.0fx%.0f cost %.3f theta %.0f..%.0f deg, ZMP margin %.1f cm, wheel in stair %.1f mm, swing gap %.0f mm, edge %.1f cm, overshoot %.1f cm, roll %.0f deg, motor %.0f deg/s, torque %.1f N m, load %.0f..%.0f N, gamma %.0f deg, hip height %.3f, tilt %.1f..%.1f deg, body x +-%.1f y +-%.1f z +-%.1f cm",
-                  plan.riser * 100, plan.tread * 100, best, rep.theta_min / kDeg, rep.theta_max / kDeg, rep.margin * 100, rep.cut * 1000, rep.over * 1000, rep.edge * 100, rep.off * 100,
+    // What the soft limits left, in one word. Isaac Sim legs went about 5 deg past
+    // the plan; a 12x25 plan with the foot pulled back 3.4 cm at touchdown fell,
+    // a 9x30 one that is OVER_LIMITS (little margin, wheel at the next stair) climbed.
+    auto within = [&](double theta, double margin, double cut, double over, double least, double torque, double speed, double off, double next) {
+        return rep.theta_max <= theta * kDeg && rep.theta_min >= 25 * kDeg && rep.margin >= margin && rep.cut <= cut && rep.over >= over && rep.least >= least
+               && rep.torque <= torque && rep.speed <= speed * kDeg && rep.off <= off && rep.next >= next;
+    };
+    const char* verdict = within(145, 0.040, 0.002, 0.018, 35, 12, 350, 0.016, 0.005) ? "OK" : within(152, 0.030, 0.007, 0.015, 20, 13, 380, 0.020, 0.0) ? "MARGINAL" : "OVER_LIMITS";
+    char note[600];
+    std::snprintf(note, sizeof note, "%gx%g %s cost %.3f theta %.0f..%.0f deg, ZMP margin %.1f cm, wheel in stair %.1f mm, swing gap %.0f mm, standing gap %.0f mm, edge %.1f cm, overshoot %.1f cm, roll %.0f deg, motor %.0f deg/s, torque %.1f N m, load %.0f..%.0f N, gamma %.0f deg, hip height %.3f, tilt %.1f..%.1f deg, body x +-%.1f y +-%.1f z +-%.1f cm",
+                  plan.riser * 100, plan.tread * 100, verdict, best, rep.theta_min / kDeg, rep.theta_max / kDeg, rep.margin * 100, rep.cut * 1000, rep.over * 1000, rep.next * 1000, rep.edge * 100, rep.off * 100,
                   rep.roll / kDeg, rep.speed / kDeg, rep.torque, rep.least, rep.load, rep.gamma / kDeg, plan.z0() - plan.x0() / plan.tread * plan.riser - plan.riser / 2, rep.tilt_lo / kDeg, rep.tilt_hi / kDeg,
                   rep.sway_x * 100, rep.sway_y * 100, rep.sway_z * 100);
     std::puts(note);
