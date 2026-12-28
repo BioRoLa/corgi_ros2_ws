@@ -58,6 +58,7 @@ install(DIRECTORY config launch
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_measured_contact test/test_measured_contact.cpp)
+  ament_add_gtest(test_height_estimator test/test_height_estimator.cpp)
 endif()
 
 ament_package()

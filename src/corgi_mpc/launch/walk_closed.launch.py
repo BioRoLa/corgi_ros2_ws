@@ -81,7 +81,7 @@ def generate_launch_description():
     defaults = (
         ('environment', 'sim', 'sim or real'),
         ('state_source', 'odom_legacy', 'odom_legacy, sim_driver (simulator ground truth) or esekf '
-         '(estimated attitude and velocity, true position; simulation)'),
+         '(estimated state from corgi_odometry and the legs; simulation)'),
         ('contact', 'timing', 'stance legs by timing, or gmo: with measured contact (simulation)'),
         ('use_sim_time', 'auto', 'auto (follows environment), true or false'),
         ('params_file', '', 'optional YAML with walk_closed parameters (gait, gains, stop)'),

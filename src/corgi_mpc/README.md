@@ -60,9 +60,11 @@ The launch file starts `force_estimation_node`, `force_control_node` and
 z = 0, so the controller locates it once, from the leg kinematics at the first
 MPC step while all four feet are down.
 
-`state_source:=esekf` takes attitude, body rates and velocity from
-corgi_odometry's ES-EKF (`/ekf`); the position is still the simulator's, because
-the estimate drifts. The launch file starts `corgi_leg_odom` with
+`state_source:=esekf` takes attitude, body rates, velocity and x, y from
+corgi_odometry's ES-EKF (`/ekf`) and the body height from the standing legs
+(`height_estimator.hpp`), nothing from the simulator's truth. x and y drift (some
+10 cm in 20 s); the MPC does not weight them. The height assumes level ground
+under the standing feet. The launch file starts `corgi_leg_odom` with
 `config:=sim_abad` and motor speeds taken from the angles.
 
 `contact:=gmo` adds corgi_odometry's measured contact to the gait's schedule
@@ -142,15 +144,16 @@ not on this branch (see below). Use `state_source:=sim_driver` in simulation.
 
 Isaac Sim, flat ground, default parameters, 2026-12-29:
 
-| `state_source`, `contact` | Distance | Roll | Pitch | Body height range | Torque rms |
-|---|---|---|---|---|---|
-| `sim_driver`, `timing` | 1.80 m | −1.5° to +1.1° | −0.5° to +2.9° | 12 mm | 6.2 N·m |
-| `esekf`, `timing` | 1.79 m | −1.9° to +1.2° | −1.1° to +2.8° | 14 mm | 8.2 N·m |
-| `esekf`, `gmo` (2 runs) | 1.90, 1.91 m | −1.9° to +1.1° | −0.7° to +2.9° | 14 mm | 7.5, 7.3 N·m |
+| `state_source`, `contact` | Distance | Roll | Pitch | Body height range | Torque rms | Stance leg jitter (> 10 Hz) |
+|---|---|---|---|---|---|---|
+| `sim_driver`, `timing` | 1.80 m | −1.5° to +1.1° | −0.5° to +2.9° | 12 mm | 6.2 N·m | 0.42° to 0.48° |
+| `esekf`, `gmo` | 1.92 m | −1.1° to +0.6° | −0.4° to +2.7° | 13 mm | 6.5 N·m | 0.11° to 0.26° |
+| `sim_driver`, `timing`, b 100 | 1.91 m | −1.2° to +0.6° | −0.4° to +3.3° | 10 mm | 6.4 N·m | 0.53° to 0.55° |
+| `esekf`, `gmo`, b 100 | 1.96 m | −1.8° to +0.7° | −0.2° to +3.4° | 11 mm | 6.5 N·m | 0.08° to 0.18° |
 
-With `stance.b*` and `swing.b*` at 100 the true-state walk is as good, but
-`esekf` with `gmo` was rougher (roll −8.6° to +2.9°, torque at its limit 10 % of
-the time, one run). Not explained yet.
+b 100: `stance.b*` and `swing.b*` at 100. The estimated state shakes less than the
+true one because it reaches the MPC fresh; the other state topics still have a
+queue of 10 and are about 10 ms old when used. The simulated IMU has no noise.
 
 Known behaviour:
 

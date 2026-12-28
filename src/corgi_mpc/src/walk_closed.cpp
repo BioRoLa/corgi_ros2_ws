@@ -33,6 +33,7 @@
 #include "corgi_walk/walk_gait.hpp"
 
 #include "mpc.hpp"
+#include "height_estimator.hpp"
 #include "measured_contact.hpp"
 
 namespace {
@@ -93,8 +94,8 @@ int main(int argc, char **argv) {
     const std::string config_path    = node->declare_parameter<std::string>("config_path", "");
     // odom_legacy: the topics above. sim_driver (simulation only): Webots ground
     // truth, /tf odom -> base_link and sim/body/velocity from corgi_sim.
-    // esekf: attitude, body rates and velocity from corgi_odometry (/ekf); the
-    // position still comes from the simulator, because the estimate drifts.
+    // esekf: attitude, body rates, velocity and x, y from corgi_odometry (/ekf),
+    // height from the standing legs. Nothing from the simulator's truth.
     const std::string state_source   = node->declare_parameter<std::string>("state_source", "odom_legacy");
     if (state_source != "odom_legacy" && state_source != "sim_driver" && state_source != "esekf") {
         RCLCPP_ERROR(node->get_logger(), "state_source must be odom_legacy, sim_driver or esekf");
@@ -137,7 +138,7 @@ int main(int argc, char **argv) {
     geometry_msgs::msg::Vector3 odom_pos, odom_vel;
     double odom_z = stand_height;
     const bool use_ekf = state_source == "esekf";
-    const bool use_sim_state = state_source == "sim_driver" || use_ekf;
+    const bool use_sim_state = state_source == "sim_driver";
     const bool use_gmo = contact_source == "gmo";
     bool sim_pos_received = false, sim_vel_received = false;
     geometry_msgs::msg::Vector3 sim_pos, sim_vel;
@@ -189,8 +190,11 @@ int main(int argc, char **argv) {
     bool ekf_received = false;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ekf_sub;
     if (use_ekf) {
+        // Queue of 1: spin_some takes one message per 100 Hz step, the oldest
+        // one queued. 10 of them made the estimate 19 ms old and the body shake
+        // at 11 Hz.
         ekf_sub = node->create_subscription<nav_msgs::msg::Odometry>(
-            "/ekf", 10, [&](const nav_msgs::msg::Odometry::SharedPtr msg) {
+            "/ekf", 1, [&](const nav_msgs::msg::Odometry::SharedPtr msg) {
                 ekf = *msg;
                 ekf_received = true;
             });
@@ -201,7 +205,7 @@ int main(int argc, char **argv) {
     rclcpp::Subscription<corgi_msgs::msg::GMOContactStateStamped>::SharedPtr gmo_sub;
     if (use_gmo) {
         gmo_sub = node->create_subscription<corgi_msgs::msg::GMOContactStateStamped>(
-            "gmo/contact_state", 10, [&](const corgi_msgs::msg::GMOContactStateStamped::SharedPtr msg) {
+            "gmo/contact_state", 1, [&](const corgi_msgs::msg::GMOContactStateStamped::SharedPtr msg) {
                 gmo_contact = {msg->module_a.contact, msg->module_b.contact, msg->module_c.contact, msg->module_d.contact};
                 gmo_received = true;
                 gmo_time = node->now();
@@ -336,7 +340,9 @@ int main(int argc, char **argv) {
     std::array<bool, 4> in_stance = {true, true, true, true};
     std::array<bool, 4> loaded = in_stance;  // legs the MPC may use; differs from in_stance only with contact_source gmo
     MeasuredContact measured_contact;
-    // The estimator starts at yaw 0; the position is in the simulator's frame.
+    HeightEstimator height;
+    // The estimator starts at yaw 0. force_control turns the forces into the
+    // legs with the IMU's heading, so the estimate is turned to that.
     Eigen::Matrix3d world_from_ekf = Eigen::Matrix3d::Identity();
     if (use_ekf && imu_received) {
         Eigen::Matrix3d a, b;
@@ -345,7 +351,7 @@ int main(int argc, char **argv) {
             corgi_force::body_rotation(Eigen::Quaterniond(o.w, o.x, o.y, o.z), b)) {
             const double turn = std::atan2(a(1, 0), a(0, 0)) - std::atan2(b(1, 0), b(0, 0));
             world_from_ekf = Eigen::AngleAxisd(turn, Eigen::Vector3d::UnitZ()).toRotationMatrix();
-            RCLCPP_INFO(node->get_logger(), "/ekf heading turned by %.1f deg into the simulator's frame", turn * 180.0 / M_PI);
+            RCLCPP_INFO(node->get_logger(), "/ekf heading turned by %.1f deg to the IMU's heading", turn * 180.0 / M_PI);
         }
     }
     double target_vel = 0.0;
@@ -470,14 +476,18 @@ int main(int argc, char **argv) {
                 }
                 pos << sim_pos.x, sim_pos.y, com_z - ground_z;
                 vel << sim_vel.x, sim_vel.y, sim_vel.z;
-                if (use_ekf) {  // body frame
-                    const auto &v = ekf.twist.twist.linear;
-                    vel = world_from_body * Eigen::Vector3d(v.x, v.y, v.z);
-                }
             } else {
                 RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 1000,
                     "state_source=sim_driver: no /tf base_link or sim/body/velocity yet, using legacy odometry");
             }
+        }
+
+        if (use_ekf) {
+            const auto &p = ekf.pose.pose.position;
+            const auto &v = ekf.twist.twist.linear;  // body frame
+            vel = world_from_body * Eigen::Vector3d(v.x, v.y, v.z);
+            pos = world_from_ekf * Eigen::Vector3d(p.x, p.y, 0.0);
+            pos.z() = height.step({r[0].z(), r[1].z(), r[2].z(), r[3].z()}, loaded, vel.z(), mpc.dt);
         }
 
         if (!reference_set) {
