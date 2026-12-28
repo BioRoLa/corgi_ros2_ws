@@ -220,6 +220,21 @@ b 100: `stance.b*` and `swing.b*` at 100. The estimated state shakes less than t
 true one because it reaches the MPC fresh; the other state topics still have a
 queue of 10 and are about 10 ms old when used. The simulated IMU has no noise.
 
+Isaac Sim, middle of a stair, corgi_walk's `plan.file` cycles, 50 s at 0.05 m/s,
+`stance.b*` 100, swing legs under joint position control, one run each,
+2026-12-29. The estimated runs use `state_source:=esekf contact:=gmo
+position:=sim`, so x, y and height are still true:
+
+| Stair (riser x tread) | State | Climbed | Roll | Torque rms | Largest theta | Stance leg jitter |
+|---|---|---|---|---|---|---|
+| 6 x 30 cm | true | 0.47 m | −1.6° to +1.2° | 6.6 N·m | 145° | not measured |
+| 6 x 30 cm | estimated | 0.47 m | −1.6° to +1.1° | 6.5 N·m | 145° | 0.05° to 0.08° |
+| 9 x 25 cm | true | 0.90 m | −0.9° to +2.4° | 7.0 N·m | 146° | 0.14° to 0.23° |
+| 9 x 25 cm | estimated | 0.89 m | −0.9° to +2.5° | 6.7 N·m | 149° | 0.07° to 0.14° |
+
+The position estimated without LiDAR drifted by 25 cm (6 x 30) and 33 cm (9 x 25)
+along the stair in that time, more than one tread on the second.
+
 Known behaviour:
 
 - Standing on four feet before the walk, the MPC puts the load on one
