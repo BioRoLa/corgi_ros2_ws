@@ -2,6 +2,7 @@
 #include <chrono>
 #include <signal.h>
 #include "rclcpp/rclcpp.hpp"
+#include "es_ekf/StaticInit.hpp"
 #include "kinematic/JointBeta.hpp"
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "node/LegOdometryNode.hpp"
@@ -41,11 +42,15 @@ static void wait_for_clock_sync(const rclcpp::Node::SharedPtr& node) {
 
 LegOdometryNode::LegOdometryNode()
     : Node("leg_odometry"),
-      params_([]() -> corgi::Params {
+      params_([this]() -> corgi::Params {
           try {
               const std::string pkg =
                   ament_index_cpp::get_package_share_directory("corgi_odometry");
-              return corgi::load_params(pkg + "/config/leg_odom/config_online.yaml");
+              // Name (without .yaml) of a file in config/leg_odom
+              const std::string name =
+                  this->declare_parameter<std::string>("config", "config_online");
+              RCLCPP_INFO(this->get_logger(), "Config: %s.yaml", name.c_str());
+              return corgi::load_params(pkg + "/config/leg_odom/" + name + ".yaml");
           } catch (const std::exception& e) {
               RCLCPP_WARN(rclcpp::get_logger("leg_odometry"),
                           "Config load failed (%s), using defaults", e.what());
@@ -91,6 +96,8 @@ LegOdometryNode::LegOdometryNode()
         RCLCPP_WARN(rclcpp::get_logger("leg_odometry"),
                     "simulate_imu_noise=true has no effect in online mode");
     }
+    rates_from_angles_ = this->declare_parameter<bool>("rates_from_angles", false);
+
     // --- Subscribers ---
     motor_state_sub_ = this->create_subscription<corgi_msgs::msg::MotorStateStamped>(
         corgi::Config::TOPIC_MOTOR_STATE, corgi::Config::QUEUE_SIZE_SUB,
@@ -247,52 +254,28 @@ void LegOdometryNode::process() {
             estimation_model::NominalState x0;
 
             // ── Use static IMU buffer to estimate ba, bw, and q0 ──
+            // (StaticInit.hpp; the newest static_init.skip_ms are left out of the averages)
             const size_t N = imu_init_buf_a_.size();
-            if (N >= 10) {
-                // Compute mean accel and gyro over the buffer
-                Eigen::Vector3f a_sum = Eigen::Vector3f::Zero();
-                Eigen::Vector3f w_sum = Eigen::Vector3f::Zero();
-                for (size_t i = 0; i < N; ++i) {
-                    a_sum += imu_init_buf_a_[i];
-                    w_sum += imu_init_buf_w_[i];
-                }
-                const Eigen::Vector3f a_mean = a_sum / static_cast<float>(N);
-                const Eigen::Vector3f w_mean = w_sum / static_cast<float>(N);
-
+            const auto init = estimation_model::static_init(
+                imu_init_buf_a_, imu_init_buf_w_,
+                static_cast<size_t>(std::max(0, params_.static_init_skip_ms)),
+                static_cast<float>(corgi::Config::DT));
+            if (init.samples > 0) {
                 // Warn if robot appears to be moving during init window
-                if (w_mean.norm() > params_.static_motion_gyro_thresh) {
+                if (init.w_mean.norm() > params_.static_motion_gyro_thresh) {
                     RCLCPP_WARN(this->get_logger(),
                         "Static init: gyro mean norm=%.4f rad/s exceeds threshold=%.4f — "
                         "robot may not have been static; bias estimate may be noisy.",
-                        w_mean.norm(), params_.static_motion_gyro_thresh);
+                        init.w_mean.norm(), params_.static_motion_gyro_thresh);
                 }
-
-                // ── Initial attitude from gravity alignment ──
-                // Align body Z-down (gravity direction in body frame) with
-                // world -Z.  Yaw is set to 0 (unobservable from accelerometer).
-                static const Eigen::Vector3f g_world(0.f, 0.f, -9.81f);
-                const Eigen::Vector3f g_body_meas = -a_mean;  // gravity = -specific force
-                const Eigen::Vector3f g_body_unit = g_body_meas.normalized();
-                const Eigen::Vector3f g_world_unit = -Eigen::Vector3f::UnitZ(); // [0,0,-1]
-                x0.q = Eigen::Quaternionf::FromTwoVectors(g_body_unit, g_world_unit).normalized();
-
-                // ── Accelerometer bias ──
-                // IMU model (at rest): a_m = -R^T * g_world + ba
-                //   => ba = a_mean + R0^T * g_world
-                // g_world = [0,0,-9.81], so for a flat unbiased IMU:
-                //   ba_z = 9.81 + (-9.81) = 0  ✓
-                // The previous formula (a_mean - R0^T*g_world) had the wrong sign,
-                // giving ba_z ≈ +19.62 → a_hat + g_body ≈ 2*g_body → ~20 m/s² drift.
-                const Eigen::Matrix3f R0 = x0.q.toRotationMatrix();
-                x0.ba = a_mean + R0.transpose() * g_world;
-
-                // ── Gyroscope bias ──
-                x0.bw = w_mean;
+                x0.q = init.q;
+                x0.ba = init.ba;
+                x0.bw = init.bw;
 
                 RCLCPP_INFO(this->get_logger(),
                     "ES-EKF static init: N=%zu samples (%.0f ms), "
                     "ba=[%.4f, %.4f, %.4f] m/s², bw=[%.5f, %.5f, %.5f] rad/s",
-                    N, static_cast<float>(N),
+                    init.samples, static_cast<float>(init.samples),
                     x0.ba.x(), x0.ba.y(), x0.ba.z(),
                     x0.bw.x(), x0.bw.y(), x0.bw.z());
             } else {
@@ -460,6 +443,7 @@ void LegOdometryNode::process() {
 
 void LegOdometryNode::cb_motor_state(const corgi_msgs::msg::MotorStateStamped::SharedPtr msg) {
     motor_state_ = *msg;
+    if (rates_from_angles_ && !encoder_rates_.motors(motor_state_)) return;
     motor_state_received_ = true;
     // Drive the processing loop: one call per motor_state arrival
     // (matches offline pipeline which processes every row exactly once)
@@ -467,6 +451,7 @@ void LegOdometryNode::cb_motor_state(const corgi_msgs::msg::MotorStateStamped::S
 }
 
 void LegOdometryNode::cb_imu(const corgi_msgs::msg::ImuStamped::SharedPtr msg) {
+    if (rates_from_angles_ && !encoder_rates_.imu(*msg)) return;
     imu_ = *msg;
     imu_received_ = true;
 
@@ -488,7 +473,7 @@ void LegOdometryNode::cb_imu(const corgi_msgs::msg::ImuStamped::SharedPtr msg) {
         // Keep only the most recent window
         // IMU rate ≈ 1000 Hz; window_ms * 1 sample/ms
         const size_t max_buf =
-            static_cast<size_t>(std::max(1, params_.static_init_window_ms));
+            static_cast<size_t>(std::max(1, params_.static_init_window_ms) + std::max(0, params_.static_init_skip_ms));
         while (imu_init_buf_a_.size() > max_buf) {
             imu_init_buf_a_.pop_front();
             imu_init_buf_w_.pop_front();

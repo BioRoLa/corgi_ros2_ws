@@ -104,6 +104,15 @@ ros2 run corgi_odometry corgi_contact_leg_est
 ros2 run corgi_odometry corgi_leg_odom
 ```
 
+`corgi_leg_odom` parameters: `config` (a file in `config/leg_odom`, default
+`config_online`; `sim_abad` is for the ABAD robot in Isaac Sim) and
+`rates_from_angles` (default false; simulation: motor speeds and gyro from the
+change of the angles, because Isaac Sim's own do not match it under load).
+
+The robot has to stand still for `static_init.window_ms` before the trigger.
+Where the trigger itself moves it (the simulator's support box),
+`static_init.skip_ms` leaves the newest samples out of the bias estimate.
+
 Main input topics (shared by both):
 - `motor/state`
 - `imu`
