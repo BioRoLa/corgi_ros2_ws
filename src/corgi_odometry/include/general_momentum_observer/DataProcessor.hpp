@@ -47,7 +47,8 @@ struct RawRecord {
  */
 class DataProcessor {
 public:
-    DataProcessor(double dt, double encoder_cutoff_freq = 30.0);
+    /// right_beta_flipped: recordings with mirrored beta on B and C (see JointBeta.hpp)
+    DataProcessor(double dt, double encoder_cutoff_freq = 30.0, bool right_beta_flipped = false);
     
     struct ProcessedData {
         Eigen::VectorXd q;      // (12,) - generalized coordinates
@@ -74,6 +75,7 @@ public:
 private:
     double dt_;
     double low_pass_alpha_;
+    double right_sign_;  // beta, its rate and torque on B and C: 1, or -1 for mirrored recordings
     bool first_call_ = true;
 
     // Stateful LPF for offline base velocity

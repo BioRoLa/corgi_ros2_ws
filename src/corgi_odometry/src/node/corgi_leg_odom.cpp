@@ -2,6 +2,7 @@
 #include <chrono>
 #include <signal.h>
 #include "rclcpp/rclcpp.hpp"
+#include "kinematic/JointBeta.hpp"
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "node/LegOdometryNode.hpp"
 #include "common/Config.hpp"
@@ -51,7 +52,7 @@ LegOdometryNode::LegOdometryNode()
               return corgi::Params{};
           }
       }()),
-      processor_(corgi::Config::DT, params_.encoder_cutoff_freq),
+      processor_(corgi::Config::DT, params_.encoder_cutoff_freq, params_.right_beta_flipped),
       observer_(
           corgi::Config::DT,
           params_.observer_cutoff_freq,
@@ -542,9 +543,8 @@ estimation_model::LegObservation LegOdometryNode::build_leg_observation(
     // achieved wheel closure (~16.2 deg) every lookup returns NO_CONTACT
     // and all leg updates die. Treat the leg as a closed wheel instead:
     // contact from the GMO Schmitt state alone, continuous (unwrapped)
-    // beta for the ecc phase, UNFLIPPED spin (raw beta_dot is forward-
-    // positive for all four legs in sim wheel mode — the leg-mode
-    // right-side flip is wrong here).
+    // beta for the ecc phase, raw spin (beta_dot is forward-positive
+    // for all four legs in sim wheel mode).
     const float wheel_theta_max_rad =
         params_.wheel_theta_max_deg * static_cast<float>(M_PI) / 180.0f;
     if (params_.wheel_mode && theta < wheel_theta_max_rad) {
@@ -576,18 +576,10 @@ estimation_model::LegObservation LegOdometryNode::build_leg_observation(
         };
     }
 
-    // --- Extract beta (rotation angle) with sign convention ---
-    // Right-side legs (RF=1, RH=2) have negated beta
-    bool is_right_side = (leg_idx == 1 || leg_idx == 2);
-    float beta    = is_right_side ? -static_cast<float>(module.beta)
-                                  :  static_cast<float>(module.beta);
-
     // --- Motor velocities → joint velocities ---
     // theta_d = (-velocity_r + velocity_l) / 2
-    // beta_d  = ( velocity_r + velocity_l) / 2   (negated for right-side legs)
+    // beta_d  = ( velocity_r + velocity_l) / 2
     float theta_d = static_cast<float>((-module.velocity_r + module.velocity_l) / 2.0);
-    float beta_d  = static_cast<float>(( module.velocity_r + module.velocity_l) / 2.0);
-    if (is_right_side) beta_d = -beta_d;
 
     // --- Accumulate contact_beta ---
     // Deprecated: Accumulating contact_beta causes divergence starting from arbitrary joint angles.
@@ -600,12 +592,14 @@ estimation_model::LegObservation LegOdometryNode::build_leg_observation(
     float sinp = 2.0f * (w * y - z * x);
     float pitch = std::abs(sinp) >= 1.0f ? std::copysign(static_cast<float>(M_PI) / 2.0f, sinp) : std::asin(sinp);
 
-    // Apply contact_beta compensation: right side -(beta), left side +(beta)
-    // Need to subtract pitch for right side, add pitch for left side
-    float compensated_beta = is_right_side ? (beta - pitch) : (beta + pitch);
+    // beta has the same sign on every leg (JointBeta.hpp, CONVENTIONS.md section 3)
+    const auto [beta, beta_d, contact_beta] = corgi::joint_beta(
+        leg_idx, static_cast<float>(module.beta),
+        static_cast<float>((module.velocity_r + module.velocity_l) / 2.0),
+        pitch, params_.right_beta_flipped);
 
     // --- Determine contact rim via ContactMap ---
-    RIM rim = contact_map_.lookup(theta, compensated_beta);
+    RIM rim = contact_map_.lookup(theta, contact_beta);
 
     // --- Contact angle relative to body frame ---
     // Alpha is now 0.0f

@@ -102,6 +102,10 @@ struct Params {
     float abad_axis_to_wheel_plane = 0.091675f; // axis → wheel mid-plane arm
     float wheel_half_width        = 0.02f;      // half wheel width (edge offset)
 
+    // true: recordings from before CONVENTIONS.md, with beta of the right
+    // legs (B, C) mirrored. motor/state has the same sign on all legs now.
+    bool right_beta_flipped = false;
+
     // Per-leg gamma sign map, order A/B/C/D = LF/RF/RH/LH.
     // Adjudicated 2026-08-19 (sim wheel mode): raw motor gamma is the
     // local tilt for every leg → all +1.

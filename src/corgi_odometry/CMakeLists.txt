@@ -39,6 +39,12 @@ if(BUILD_TESTING)
   # a copyright and license is added to all source files
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_beta_sign test/test_beta_sign.cpp
+    src/general_momentum_observer/DataProcessor.cpp)
+  ament_target_dependencies(test_beta_sign geometry_msgs corgi_msgs)
+  target_link_libraries(test_beta_sign Eigen3::Eigen)
 endif()
 
 add_subdirectory(src)

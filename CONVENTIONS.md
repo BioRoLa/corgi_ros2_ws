@@ -132,6 +132,12 @@ legs use +1; the code refuses anything else.
 |---|---|---|
 | `gslip_pronk` | `roll_sign`, `yaw_sign`, `pitch_sign`, `steer_sign` | geometry (left/right, front/rear) — keep; ideally derived from hip positions |
 
+Removed on 2026-12-28: `corgi_odometry`'s own negation of β, β̇ and τ_β on B/C
+and its `beta − pitch` there (GMO, ES-EKF and the offline pipeline). Recordings
+from before the convention keep it with `kinematics.right_beta_flipped: true`,
+which the offline configs set. Checked on two recorded Isaac Sim stair climbs,
+not yet on a robot recording.
+
 Removed on 2026-11-16: the hardware IMU mirror. `corgi_imu` published its
 quaternion with pitch and yaw mirrored against its own gyro (vault Open Issues
 #47); it now publishes body x forward, y left, z up with orientation and rate

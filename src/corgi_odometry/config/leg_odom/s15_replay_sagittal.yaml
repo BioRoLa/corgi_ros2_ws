@@ -82,6 +82,8 @@ zupt:
 # contact model, GMO Schmitt contact only.
 # ─────────────────────────────────────────────────────────────────
 kinematics:
+  # Recorded before CONVENTIONS.md: beta of the right legs (B, C) is mirrored
+  right_beta_flipped: true
   camber_enabled: false
   radius_mode: legacy
   wheel_mode: true

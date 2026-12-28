@@ -1,4 +1,5 @@
 #include "estimation/EstimationPipeline.hpp"
+#include "kinematic/JointBeta.hpp"
 #include <cmath>
 
 namespace corgi {
@@ -189,8 +190,6 @@ StepResult EstimationPipeline::step(
         params_.wheel_theta_max_deg * static_cast<float>(M_PI) / 180.0f;
 
     for (int j = 0; j < 4; ++j) {
-        bool is_right_side = (j == 1 || j == 2);
-
         float theta   = static_cast<float>(thetas[j]);
 
         // ── Wheel mode (closed wheel below the closure threshold) ──
@@ -200,7 +199,7 @@ StepResult EstimationPipeline::step(
         // wheel instead: contact from the GMO Schmitt state alone,
         // continuous (unwrapped) beta for the ecc phase, UNFLIPPED spin
         // (raw beta_dot is forward-positive for all four legs in sim
-        // wheel mode — the leg-mode right-side flip is wrong here).
+        // wheel mode).
         if (params_.wheel_mode && theta < wheel_theta_max_rad) {
             double b_raw = betas[j];
             if (!wheel_beta_init_[j]) {
@@ -230,12 +229,7 @@ StepResult EstimationPipeline::step(
             exclude_flags[j] = !in_contact;
             continue;
         }
-        float beta    = is_right_side
-            ? -static_cast<float>(betas[j])
-            :  static_cast<float>(betas[j]);
         float theta_d = static_cast<float>((-vel_r[j] + vel_l[j]) / 2.0);
-        float beta_d  = static_cast<float>(( vel_r[j] + vel_l[j]) / 2.0);
-        if (is_right_side) beta_d = -beta_d;
 
         // Pitch compensation for rim lookup
         float w = esekf_.nominal().q.w();
@@ -247,8 +241,10 @@ StepResult EstimationPipeline::step(
             ? std::copysign(static_cast<float>(M_PI) / 2.0f, sinp)
             : std::asin(sinp);
 
-        float compensated_beta = is_right_side ? (beta - pitch) : (beta + pitch);
-        RIM rim = contact_map_.lookup(theta, compensated_beta);
+        const auto [beta, beta_d, contact_beta] = joint_beta(
+            j, static_cast<float>(betas[j]), static_cast<float>((vel_r[j] + vel_l[j]) / 2.0),
+            pitch, params_.right_beta_flipped);
+        RIM rim = contact_map_.lookup(theta, contact_beta);
         float alpha = 0.0f;
 
         bool in_contact = result.contacts[j] && (rim != NO_CONTACT);
