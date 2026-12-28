@@ -129,6 +129,10 @@ int main(int argc, char **argv) {
     swing.bx = node->declare_parameter<double>("swing.bx", 200.0);
     swing.by = node->declare_parameter<double>("swing.by", 200.0);
     swing.bz = node->declare_parameter<double>("swing.bz", 200.0);
+    // Gains on all axes while the legs unfold and until the MPC takes over;
+    // k 0: the walking gains. Legs in the air need more than soft stance gains.
+    const double stand_up_k = node->declare_parameter<double>("stand_up.k", 0.0);
+    const double stand_up_b = node->declare_parameter<double>("stand_up.b", 100.0);
     // Body state sources
     const std::string position_topic = node->declare_parameter<std::string>("position_topic", "odometry/legacy/position");
     const std::string velocity_topic = node->declare_parameter<std::string>("velocity_topic", "odometry/legacy/velocity");
@@ -416,7 +420,8 @@ int main(int argc, char **argv) {
     // control, which ignores the foot force: stand up on the stance gains then.
     const bool swing_position_control = swing.kx == 0.0 && swing.ky == 0.0 && swing.kz == 0.0
                                         && swing.bx == 0.0 && swing.by == 0.0 && swing.bz == 0.0;
-    const Gains stand_up = swing_position_control ? stance : swing;
+    Gains stand_up = swing_position_control ? stance : swing;
+    if (stand_up_k > 0.0) stand_up = {stand_up_k, stand_up_k, stand_up_k, stand_up_b, stand_up_b, stand_up_b};
     const double weight_per_leg = mpc.m * mpc.gravity / 4.0;
     for (int i = 0; i < 4; ++i) {
         Eigen::Vector3d wheel_pose = Eigen::Vector3d(kWheelTheta, 0.0, 0.0);

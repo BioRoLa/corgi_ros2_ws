@@ -99,6 +99,7 @@ foot radius + step height). In Webots, `h20_v10` with step length 0.2 m walks
 | `sway.margin`, `sway.limit` | 0 (off), 0.10 | m; before each lift-off shift the body so the planned ZMP stays this far inside the triangle of the other three feet; largest shift |
 | `duration` | 20.0 | walking time, 1 s ramp-up included (s) |
 | `stance.*`, `swing.*` | k 2000, b 200 | impedance about the gait trajectory, world x / y / z; all `swing.*` 0: swing legs under force_control's joint position control. The impedance is mapped through the contact point, which a leg in the air does not have: folded and turned back, one motor's kp falls to ~0 |
+| `stand_up.k`, `stand_up.b` | 0 (off), 100 | impedance on all axes while the legs unfold, until the MPC starts; k 0: the walking gains. With a soft `stance.kz` (200) a leg unfolding in the air is pushed over by the weight feed-forward |
 | `state_source` | `odom_legacy` | as above |
 | `position_topic`, `velocity_topic`, `height_topic`, `contact_topic` | legacy odometry topics | state inputs for `odom_legacy` |
 | `config_path` | `~/corgi_ws/corgi_ros2_ws/src/corgi_mpc/config/config.yaml` | MPC weights, mass, force limits |
