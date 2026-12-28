@@ -13,6 +13,9 @@ Start the simulator (or the real robot's motor driver) first, then:
 # Simulation, Webots ground-truth position and velocity (use this one)
 ros2 launch corgi_mpc walk_closed.launch.py environment:=sim state_source:=sim_driver
 
+# Simulation, estimated state (ES-EKF) and measured contact (GMO); tested in Isaac Sim
+ros2 launch corgi_mpc walk_closed.launch.py environment:=sim state_source:=esekf contact:=gmo
+
 # Simulation, legacy odometry (flips over: see Known behaviour)
 ros2 launch corgi_mpc walk_closed.launch.py environment:=sim
 
@@ -26,10 +29,23 @@ The robot unfolds from wheel mode over 3 s, then waits for the trigger:
 ros2 topic pub -r 20 /trigger corgi_msgs/msg/TriggerStamped "{enable: true}"
 ```
 
+Trigger only after `[corgi_mpc]: Waiting for trigger ...`. With `esekf` or `gmo`
+`corgi_leg_odom` prints the same words much earlier: a trigger while the legs
+still unfold drops the robot off its support box and spoils the estimator's
+start. The robot has to stand still until the trigger.
+
+For Isaac Sim start the simulator like this (each command in its own terminal,
+with `install/setup.bash` or `setup.zsh` sourced):
+
+```bash
+ros2 launch ~/corgi_ws/corgi_isaac/ros2/corgi_isaac.launch.py support_box:=true
+```
+
 The launch file starts `force_estimation_node`, `force_control_node` and
 `walk_closed`; with `state_source:=odom_legacy` also legacy odometry
-(`corgi_odometry_legacy`, `corgi_z_position_legacy`), and on the real robot
-also `corgi_imu`'s `imu_node`.
+(`corgi_odometry_legacy`, `corgi_z_position_legacy`), with
+`state_source:=esekf` or `contact:=gmo` also `corgi_odometry`'s
+`corgi_leg_odom`, and on the real robot also `corgi_imu`'s `imu_node`.
 
 | Argument | Default | Use |
 |---|---|---|
