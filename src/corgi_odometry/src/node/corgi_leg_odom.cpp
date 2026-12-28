@@ -254,28 +254,28 @@ void LegOdometryNode::process() {
             estimation_model::NominalState x0;
 
             // ── Use static IMU buffer to estimate ba, bw, and q0 ──
-            // (StaticInit.hpp; the newest static_init.skip_ms are left out of the averages)
+            // (StaticInit.hpp: the stillest window of the last window_ms + search_ms)
             const size_t N = imu_init_buf_a_.size();
             const auto init = estimation_model::static_init(
                 imu_init_buf_a_, imu_init_buf_w_,
-                static_cast<size_t>(std::max(0, params_.static_init_skip_ms)),
+                static_cast<size_t>(std::max(1, params_.static_init_window_ms)),
                 static_cast<float>(corgi::Config::DT));
             if (init.samples > 0) {
                 // Warn if robot appears to be moving during init window
-                if (init.w_mean.norm() > params_.static_motion_gyro_thresh) {
+                if (init.bw.norm() > params_.static_motion_gyro_thresh) {
                     RCLCPP_WARN(this->get_logger(),
                         "Static init: gyro mean norm=%.4f rad/s exceeds threshold=%.4f — "
                         "robot may not have been static; bias estimate may be noisy.",
-                        init.w_mean.norm(), params_.static_motion_gyro_thresh);
+                        init.bw.norm(), params_.static_motion_gyro_thresh);
                 }
                 x0.q = init.q;
                 x0.ba = init.ba;
                 x0.bw = init.bw;
 
                 RCLCPP_INFO(this->get_logger(),
-                    "ES-EKF static init: N=%zu samples (%.0f ms), "
+                    "ES-EKF static init: N=%zu samples, %zu ms before the start, "
                     "ba=[%.4f, %.4f, %.4f] m/s², bw=[%.5f, %.5f, %.5f] rad/s",
-                    init.samples, static_cast<float>(init.samples),
+                    init.samples, init.age,
                     x0.ba.x(), x0.ba.y(), x0.ba.z(),
                     x0.bw.x(), x0.bw.y(), x0.bw.z());
             } else {
@@ -473,7 +473,7 @@ void LegOdometryNode::cb_imu(const corgi_msgs::msg::ImuStamped::SharedPtr msg) {
         // Keep only the most recent window
         // IMU rate ≈ 1000 Hz; window_ms * 1 sample/ms
         const size_t max_buf =
-            static_cast<size_t>(std::max(1, params_.static_init_window_ms) + std::max(0, params_.static_init_skip_ms));
+            static_cast<size_t>(std::max(1, params_.static_init_window_ms) + std::max(0, params_.static_init_search_ms));
         while (imu_init_buf_a_.size() > max_buf) {
             imu_init_buf_a_.pop_front();
             imu_init_buf_w_.pop_front();

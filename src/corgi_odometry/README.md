@@ -109,9 +109,10 @@ ros2 run corgi_odometry corgi_leg_odom
 `rates_from_angles` (default false; simulation: motor speeds and gyro from the
 change of the angles, because Isaac Sim's own do not match it under load).
 
-The robot has to stand still for `static_init.window_ms` before the trigger.
-Where the trigger itself moves it (the simulator's support box),
-`static_init.skip_ms` leaves the newest samples out of the bias estimate.
+The biases come from `static_init.window_ms` of standing still before the
+trigger: the newest ones, or with `static_init.search_ms` the stillest window in
+that much more time. A robot that moves then leaves the filter with a false gyro
+bias, which it cannot correct (0.4 deg/s of yaw drift seen in simulation).
 
 Main input topics (shared by both):
 - `motor/state`

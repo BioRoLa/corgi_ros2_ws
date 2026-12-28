@@ -1,4 +1,5 @@
 // The estimator reads beta with the same sign on every leg (CONVENTIONS.md section 3).
+#include <random>
 #include <gtest/gtest.h>
 #include "general_momentum_observer/DataProcessor.hpp"
 #include "kinematic/JointBeta.hpp"
@@ -75,17 +76,32 @@ TEST(EncoderRates, SpeedsComeFromTheAngles) {
 
 #include "es_ekf/StaticInit.hpp"
 
-TEST(StaticInit, MotionJustBeforeTheTriggerDoesNotBecomeBias) {
+TEST(StaticInit, FindsTheStillWindowBetweenSettlingAndTrigger) {
     std::deque<Eigen::Vector3f> a, w;
-    const Eigen::Vector3f bias(0.001f, -0.002f, 0.003f);
-    for (int k = 0; k < 200; ++k) { a.emplace_back(0.f, 0.f, 9.81f); w.push_back(bias); }
-    for (int k = 0; k < 100; ++k) { a.emplace_back(1.f, 0.f, 9.0f); w.push_back(bias + Eigen::Vector3f(0.5f, 0.f, 0.f)); }
-    const auto still = estimation_model::static_init(a, w, 100, 0.001f);
-    EXPECT_EQ(still.samples, 200u);
-    EXPECT_LT((still.bw - bias).norm(), 1e-5f);
-    EXPECT_LT(still.ba.norm(), 1e-4f);
-    // ... and the turn it made meanwhile is kept: 0.5 rad/s for 0.1 s
-    EXPECT_NEAR(2.0 * std::asin(still.q.x()), 0.05, 1e-4);
-    EXPECT_GT((estimation_model::static_init(a, w, 0, 0.001f).bw - bias).norm(), 0.1f);
-    EXPECT_EQ(estimation_model::static_init(a, w, 295, 0.001f).samples, 0u);
+    std::mt19937 rng(1);
+    std::normal_distribution<float> noise(0.f, 0.003f);  // about the CX5 gyro at 1 kHz
+    const Eigen::Vector3f bias(0.0005f, -0.0004f, 0.0003f);
+    for (int k = 0; k < 1500; ++k) {
+        Eigen::Vector3f rate = bias + Eigen::Vector3f(noise(rng), noise(rng), noise(rng));
+        if (k < 600) rate.x() += 0.02f * std::exp(-k / 200.f) * std::cos(k * 0.02f);  // legs settling
+        if (k >= 1350) rate.z() += 0.1f;                                               // nudged by the start
+        a.emplace_back(0.f, 0.f, 9.81f);
+        w.push_back(rate);
+    }
+    const auto r = estimation_model::static_init(a, w, 200, 0.001f);
+    EXPECT_EQ(r.samples, 200u);
+    EXPECT_GE(r.age, 150u);
+    EXPECT_LE(r.age, 900u);
+    EXPECT_LT((r.bw - bias).norm(), 0.001f);
+    // the turn since the window is kept: 0.1 rad/s for 0.15 s
+    EXPECT_NEAR(2.0 * std::asin(r.q.z()), 0.015, 0.002);
+}
+
+TEST(StaticInit, WithoutASearchTheWholeBufferIsAveraged) {
+    std::deque<Eigen::Vector3f> a(200, Eigen::Vector3f(0.f, 0.f, 9.81f)), w;
+    for (int k = 0; k < 200; ++k) w.emplace_back(k < 100 ? 0.f : 0.02f, 0.f, 0.f);
+    const auto r = estimation_model::static_init(a, w, 200, 0.001f);
+    EXPECT_EQ(r.age, 0u);
+    EXPECT_NEAR(r.bw.x(), 0.01f, 1e-6f);
+    EXPECT_EQ(estimation_model::static_init({}, {}, 200, 0.001f).samples, 0u);
 }

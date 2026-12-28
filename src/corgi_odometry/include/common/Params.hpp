@@ -45,7 +45,7 @@ struct Params {
     // Accumulates in cb_imu(); used to estimate ba, bw, and gravity direction.
     // If fewer samples are available, degrades gracefully to ba=bw=0.
     int   static_init_window_ms      = 200;
-    int   static_init_skip_ms     = 0;     // newest samples before the trigger left out of the averages
+    int   static_init_search_ms     = 0;     // older samples searched for the stillest window; 0: the newest window
     // Gyro norm threshold for motion detection during init window [rad/s].
     // If |w_mean| > this, log a warning (but still proceed).
     float static_motion_gyro_thresh  = 0.02f;

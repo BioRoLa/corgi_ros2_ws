@@ -65,7 +65,9 @@ use_bv_feedback: true
 # Static IMU initialization (bias calibration before first ESEKF tick)
 static_init:
   window_ms:          200    # Collect this many ms of IMU before trigger
-  skip_ms:            300    # ... and leave out the last ones: the trigger also drops the robot off its support box
+  # ... the stillest such window of this many ms more: the legs settle until
+  # about 1 s before the trigger, and the trigger's support box nudges the robot
+  search_ms:          1300
   motion_gyro_thresh: 0.02   # Warn if |w_mean| > this [rad/s]
   initial_z:          0.2    # Initial ESEKF z [m]; matches legacy hip height TODO: initial z should be set to the actual standing height instead of hardcoded 0.2 m
 
