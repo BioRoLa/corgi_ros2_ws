@@ -12,6 +12,10 @@ mirrored: x +0.93..+0.96, y -0.96..-0.99, z -0.98..-1.00 on the 2026-09 and
 2026-10-29 hardware bags. --as-fixed applies the node's correction
 (w, x, -y, -z) to an old bag to preview it.
 
+This does NOT check the mount: a wrong mount_rpy_deg on the IMU node turns
+the quaternion and the rate the same wrong way, and they still agree. Push test
+for that: nose down -> +pitch and +wy, left side down -> -roll, turn left -> +yaw.
+
 Usage: check_imu_frames.py [--as-fixed] <bag> [<bag> ...]
 """
 import sys, numpy as np, rosbag2_py
@@ -63,5 +67,5 @@ for path in [a for a in sys.argv[1:] if not a.startswith('--')]:
             n, r, wm[:, k].std(), "" if r >= 0.5 else "   <-- quaternion and rate disagree"))
 print()
 print("PASS: quaternion and rate agree on every axis with motion" if not bad
-      else "FAIL: %d axis/axes disagree -- is corgi_imu running legacy_orientation, or an old build?" % bad)
+      else "FAIL: %d axis/axes disagree -- is corgi_imu an old build (before 2026-11-16)?" % bad)
 sys.exit(1 if bad else 0)

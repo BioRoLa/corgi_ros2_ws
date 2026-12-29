@@ -29,13 +29,14 @@
 #
 # Usage:
 #   ./gslip_handover.sh [clear_metres] [max_trot_seconds] [csv_name]
-# Defaults: walk 0.9 m clear, giving up after 40 s of sim time, using
+# Defaults: walk 0.5 m clear, giving up after 40 s of sim time, using
 # demo_trot_straight_sim.
 
 set -u
 
-# 0.5 m clears the 0.4 m block from a centred start. The trot only manages
-# about 0.45 m in 40 s of sim time, so asking for more just burns the fallback.
+# 0.5 m clears the 0.4 m block from a centred start. demo_trot_straight_sim
+# holds 10 s of trot and covers about 1.3 m in it (Webots, 2026-12-28), so
+# asking for more than that just burns the fallback.
 CLEAR_METRES="${1:-0.5}"
 TROT_SECONDS="${2:-40}"
 CSV_NAME="${3:-demo_trot_straight_sim}"

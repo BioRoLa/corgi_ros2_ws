@@ -8,11 +8,16 @@
 
 ForceControlNode::ForceControlNode()
     : Node("force_control"),
+      sim_(this->get_parameter("use_sim_time").as_bool()),
       kinematics_(sim_),
       phi_vel_prev_modules_(4, Eigen::MatrixXd::Zero(3, 1)),
       phi_prev_modules_(4, Eigen::MatrixXd::Zero(3, 1))
 {
     RCLCPP_INFO(this->get_logger(), "Force Control Starts");
+    // Until 2026-12-28 sim_ was a constant false, so the friction feedforward,
+    // which is meant for hardware only, also ran in simulation.
+    RCLCPP_WARN(this->get_logger(), "FRICTION FF GATE: %s (use_sim_time=%s)",
+                sim_ ? "off, simulation" : "on, hardware", sim_ ? "true" : "false");
 
     // ---- CLOCK FF SIGN CHECK -----------------------------------------------
     //

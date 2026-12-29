@@ -52,6 +52,7 @@ private:
     int rock_cycles_;
     double rock_ramp_s_;
     double rock_hold_s_;
+    double sway_m_;
     double stance_pitch_dz_;
 };
 
@@ -117,6 +118,18 @@ ImpedanceCmdPublisherNode::ImpedanceCmdPublisherNode()
     // 0.045 m over the 0.51 m wheelbase is ~5 deg. For checking anything that
     // uses the body pitch (force_estimation's per-leg pitch sign).
     stance_pitch_dz_ = this->declare_parameter<double>("stance_pitch_dz", 0.0);
+    // Body sway during the rock window, as the pre-ABAD exp_h24 did before its
+    // rock: with the feet planted, every leg's contact point is moved sway_m
+    // along the leg model's x and back, once per rock period (a raised
+    // cosine, so it starts and ends at rest), and fz is re-split front/hind
+    // for the moved centre of mass exactly as the init phase splits it. The
+    // joints sweep and each leg's load changes with the contact point (sim,
+    // 0.20 m: +/-14 N per leg; the wheel rolls, so the contact moves about
+    // half as far as the hip) -- with the joints moving throughout, which a
+    // +/-10 N rock in a still stance is not (0.3-0.5 N.m per motor measured,
+    // several N at the foot; log 344). The rock (rock_amp, any mode) is added
+    // on top; rock_amp:=0.0 gives the sway alone, scored on fz at rock_hz.
+    sway_m_ = this->declare_parameter<double>("sway_m", 0.0);
     if (rock_mode_ != "legacy" && rock_mode_ != "diag_fz" && rock_mode_ != "pitch_fz" &&
         rock_mode_ != "roll_fz" && rock_mode_ != "fore_fx" && rock_mode_ != "lateral_fy") {
         RCLCPP_ERROR(this->get_logger(), "Unknown rock_mode '%s', using legacy", rock_mode_.c_str());
@@ -128,6 +141,10 @@ ImpedanceCmdPublisherNode::ImpedanceCmdPublisherNode()
     }
     RCLCPP_INFO(this->get_logger(), "rock_mode=%s amp=%.1f N hz=%.2f cycles=%d ramp=%.1f s hold=%.1f s",
                 rock_mode_.c_str(), rock_amp_, rock_hz_, rock_cycles_, rock_ramp_s_, rock_hold_s_);
+    if (sway_m_ != 0.0 && (rock_mode_ == "legacy" || stance_pitch_dz_ != 0.0 || std::abs(sway_m_) > 0.24)) {
+        RCLCPP_ERROR(this->get_logger(), "sway_m needs a rock mode, no stance_pitch_dz and |sway_m| <= 0.24 m; sway disabled");
+        sway_m_ = 0.0;
+    }
     if (rock_mode_ != "legacy" && stance_pitch_dz_ != 0.0) {
         if (rock_hold_s_ < 3.0) {
             RCLCPP_WARN(this->get_logger(), "stance_pitch_dz needs rock_hold_s >= 3 (level half, 1 s ramp, settle); raising it to 3");
@@ -355,9 +372,14 @@ void ImpedanceCmdPublisherNode::execute_rock_phase() {
     const int rock_ticks = static_cast<int>(rock_cycles_ * 1000.0 / rock_hz_);
     const int total_ticks = 2 * hold_ticks + 2 * ramp_ticks + rock_ticks;
 
-    // Base fz is the init phase's front/hind split; the pose does not move.
+    // Base fz is the init phase's front/hind split; the pose does not move
+    // unless sway_m is set, which then re-splits it every tick.
     double base_fz[4];
     for (int i = 0; i < 4; i++) base_fz[i] = imp_cmd_modules_[i]->fz;
+    double sway_x = 0.0;   // contact offset applied so far, m
+    if (sway_m_ != 0.0)
+        RCLCPP_INFO(this->get_logger(), "Sway: %.3f m and back per rock period, peak %.3f m/s",
+                    sway_m_, std::abs(sway_m_) * M_PI * rock_hz_);
 
     RCLCPP_INFO(this->get_logger(), "Rock phase: %s, %.1f s", rock_mode_.c_str(), total_ticks / 1000.0);
     LegModel& legmodel = kinematics_->get_leg_model();
@@ -390,10 +412,31 @@ void ImpedanceCmdPublisherNode::execute_rock_phase() {
             imp_cmd_modules_[3]->theta = hind[0];  imp_cmd_modules_[3]->beta =  hind[1];  imp_cmd_modules_[3]->gamma = hind[2];
         }
 
+        if (sway_m_ != 0.0 && t >= ramp_ticks && t < ramp_ticks + rock_ticks) {
+            const double target = 0.5 * sway_m_ * (1.0 - cos(2.0 * M_PI * rock_hz_ * (t - ramp_ticks) / 1000.0));
+            const std::array<double, 3> eta = legmodel.move_3d(
+                imp_cmd_modules_[1]->theta, imp_cmd_modules_[1]->beta, imp_cmd_modules_[1]->gamma,
+                {target - sway_x, 0.0, 0.0});
+            sway_x = target;
+            for (int i = 0; i < 4; i++) {
+                imp_cmd_modules_[i]->theta = eta[0];
+                imp_cmd_modules_[i]->beta = eta[1];
+                imp_cmd_modules_[i]->gamma = eta[2];
+            }
+            // the init phase's front/hind split, at the moved contact
+            legmodel.contact_map_3d(eta[0], eta[1], eta[2]);
+            const double f_hind = -mg_ / 2.0 * ((0.255 - legmodel.contact_p_3d[0]) / 0.510);
+            base_fz[0] = base_fz[1] = -mg_ / 2.0 - f_hind;
+            base_fz[2] = base_fz[3] = f_hind;
+        }
+
         for (int i = 0; i < 4; i++) {
             if (rock_mode_ == "fore_fx") imp_cmd_modules_[i]->fx = pattern[i] * u;
             else if (rock_mode_ == "lateral_fy") imp_cmd_modules_[i]->fy = pattern[i] * u;
             else imp_cmd_modules_[i]->fz = base_fz[i] + pattern[i] * u;
+            // with a sway the base moves under an fx / fy rock too
+            if (sway_m_ != 0.0 && (rock_mode_ == "fore_fx" || rock_mode_ == "lateral_fy"))
+                imp_cmd_modules_[i]->fz = base_fz[i];
         }
 
         imp_cmd_.header.seq = loop_count;

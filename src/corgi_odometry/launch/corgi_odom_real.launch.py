@@ -4,6 +4,8 @@
 Topic wiring
 ------------
   corgi_imu/imu_raw_node  →  /imu_raw  (corgi_msgs/ImuStamped)
+                          or, with start_imu_raw_node:=false, imu_node
+                          started separately with publish_raw:=true
   corgi_leg_odom          sub /imu_raw [as imu]
                           pub /ekf     (nav_msgs/Odometry, odom→base_link)
                           broadcast TF  odom → base_link
@@ -52,7 +54,9 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess, TimerAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, TimerAction
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
@@ -67,11 +71,17 @@ def generate_launch_description():
 
     # ── 1. IMU raw node ──────────────────────────────────────────────────────
     # Reads hardware IMU and publishes corgi_msgs/ImuStamped on /imu_raw.
+    # It needs the CV7's port to itself. Beside a gait, imu_node holds the port:
+    # run imu_node with publish_raw:=true and pass start_imu_raw_node:=false.
+    start_imu_raw_arg = DeclareLaunchArgument(
+        'start_imu_raw_node', default_value='true',
+        description='false when imu_node already runs with publish_raw:=true')
     imu_raw_node = Node(
         package='corgi_imu',
         executable='imu_raw_node',
         name='imu_raw_node',
         output='screen',
+        condition=IfCondition(LaunchConfiguration('start_imu_raw_node')),
     )
 
     # ── 2. Leg odometry (ESEKF) ──────────────────────────────────────────────
@@ -210,6 +220,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        start_imu_raw_arg,
         imu_raw_node,
         corgi_leg_odom_node,
         livox_driver_node,
