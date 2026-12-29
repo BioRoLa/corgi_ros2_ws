@@ -50,6 +50,10 @@ private:
                                     double& pitch, 
                                     double& yaw);
     
+    // use_sim_time, read in the constructor. Declared BEFORE kinematics_, which
+    // is constructed from it (members initialise in declaration order).
+    const bool sim_;
+
     // Kinematics helper
     KinematicsHelper kinematics_;
     
@@ -72,7 +76,6 @@ private:
     std::vector<Eigen::MatrixXd> phi_prev_modules_;
     
     // Physical parameters
-    const bool sim_ = false;
     const std::vector<double> friction_ = {0.625, 0.44, 0.662, 0.499, 0.623, 0.409, 0.677, 0.356};
 
     // Friction feedforward shaping. See the block in force_control.cpp:
